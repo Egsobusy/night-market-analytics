@@ -461,7 +461,9 @@ def build_pipeline(
     pgie = _elem(p, "nvinfer",                  "pgie")
     pgie.set_property("config-file-path",       PGIE_CONFIG)
 
-    tracker = _elem(p, "nvmultiobjecttracker",  "tracker")
+    # GStreamer element name is "nvtracker"; it loads the low-level
+    # libnvds_nvmultiobjecttracker.so via the ll-lib-file property.
+    tracker = _elem(p, "nvtracker",             "tracker")
     tracker.set_property("ll-lib-file",         TRACKER_LIB)
     tracker.set_property("ll-config-file",      tracker_cfg)
     tracker.set_property("tracker-width",       640)

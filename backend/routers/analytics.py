@@ -23,16 +23,16 @@ async def hourly_traffic(
     hours: int = 24,
     db: AsyncSession = Depends(get_session),
 ):
-    """Distinct track counts bucketed by hour for entries and exits."""
+    """Line-crossing counts bucketed by hour (IN = entries, OUT = exits)."""
     since = _now_utc() - timedelta(hours=hours)
     result = await db.execute(
         text("""
             SELECT
-                date_trunc('hour', event_time)                                              AS hour,
-                COUNT(DISTINCT track_id) FILTER (WHERE event_type = 'entry')               AS entries,
-                COUNT(DISTINCT track_id) FILTER (WHERE event_type = 'exit')                AS exits
-            FROM tracking_events
-            WHERE event_time >= :since
+                date_trunc('hour', recorded_at)                       AS hour,
+                COALESCE(SUM(count) FILTER (WHERE direction = 'in'),  0) AS entries,
+                COALESCE(SUM(count) FILTER (WHERE direction = 'out'), 0) AS exits
+            FROM zone_counts
+            WHERE recorded_at >= :since
             GROUP BY 1
             ORDER BY 1
         """),
@@ -52,11 +52,11 @@ async def traffic_timeline(
     result = await db.execute(
         text("""
             SELECT
-                date_trunc('minute', event_time)                                            AS ts,
-                COUNT(*) FILTER (WHERE event_type = 'entry')                               AS in_count,
-                COUNT(*) FILTER (WHERE event_type = 'exit')                                AS out_count
-            FROM tracking_events
-            WHERE event_time >= :since
+                date_trunc('minute', recorded_at)                     AS ts,
+                COALESCE(SUM(count) FILTER (WHERE direction = 'in'),  0) AS in_count,
+                COALESCE(SUM(count) FILTER (WHERE direction = 'out'), 0) AS out_count
+            FROM zone_counts
+            WHERE recorded_at >= :since
             GROUP BY 1
             ORDER BY 1
         """),
@@ -152,7 +152,6 @@ async def dwell_times(
                 LIMIT 1
             ) dr ON true
             WHERE te.event_time >= :since
-              AND te.event_type IN ('entry', 'exit')
             GROUP BY te.track_id, te.stream_id, dr.age_group, dr.gender
             HAVING MAX(te.event_time) > MIN(te.event_time)
             ORDER BY dwell_secs DESC

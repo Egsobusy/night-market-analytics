@@ -98,9 +98,10 @@ parse-bbox-func-name=NvDsInferParseCustomYolo26
 custom-lib-path=/app/nvdsinfer_custom/libnvdsinfer_custom_impl_Yolo26.so
 
 # ── Post-processing ───────────────────────────────────────────────────────────
-# cluster-mode=0: no clustering — YOLO26 one-to-one head is already NMS-free.
+# cluster-mode=4: no clustering — YOLO26 one-to-one head is already NMS-free.
+#                 (0=groupRectangles, 1=DBSCAN, 2=NMS, 3=hybrid, 4=no-clustering)
 # Switch to cluster-mode=2 (NMS) only if you export with end2end=False.
-cluster-mode=0
+cluster-mode=4
 
 # Uncomment to attach raw tensors to NvDsBatchMeta (needed for Python probes)
 #output-tensor-meta=1
