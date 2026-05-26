@@ -4,10 +4,18 @@
 # Dataset — large binary files tracked separately (e.g. DVC or Git LFS)
 dataset/
 
-# TensorRT engine files (GPU-specific, generated locally)
+# Model weight & compiled files — large binaries, generate locally
 **/*.engine
 **/*.cache
 **/*.trt
+**/*.onnx
+**/*.pt
+**/*.pth
+**/*.weights
+**/*.pb
+# Keep label text files and .gitkeep tracked
+!**/*.txt
+!**/.gitkeep
 
 # Python
 __pycache__/
