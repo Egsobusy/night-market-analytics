@@ -1,0 +1,70 @@
+###############################################################################
+# MediaMTX configuration — Night Market Analytics
+# Docs: https://github.com/bluenviron/mediamtx
+###############################################################################
+
+logLevel: info
+logDestinations: [stdout]
+
+# Management API (GET /v3/paths/list, etc.)
+api: true
+apiAddress: :9997
+
+# ── RTSP ──────────────────────────────────────────────────────────────────────
+# DeepStream sink0 pushes to rtsp://mediamtx:8554/<path>
+rtsp: true
+rtspAddress: :8554
+rtspsAddress: :8322         # RTSPS (TLS) — disabled by default
+rtspEncryption: "no"
+rtspAuthMethods: [basic]
+
+# ── HLS ───────────────────────────────────────────────────────────────────────
+# Browser-compatible fallback: http://localhost:8888/<path>/index.m3u8
+hls: true
+hlsAddress: :8888
+hlsAlwaysRemux: true        # Generate HLS even if no HLS client is connected
+hlsVariant: lowLatency      # Low-Latency HLS (LL-HLS)
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50MB
+hlsAllowOrigin: "*"
+
+# ── WebRTC ────────────────────────────────────────────────────────────────────
+# Sub-second latency for the live monitoring dashboard
+webrtc: true
+webrtcAddress: :8889
+webrtcICEUDPMuxAddress: :8189
+webrtcAllowOrigin: "*"
+webrtcICEServers2: []       # Add STUN/TURN servers here for remote access
+
+# ── SRT ───────────────────────────────────────────────────────────────────────
+srt: true
+srtAddress: :8890
+
+# ── RTMP ──────────────────────────────────────────────────────────────────────
+rtmp: false
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+# No auth in development. Restrict before exposing outside localhost.
+authMethod: noAuth
+
+# ── Path defaults ─────────────────────────────────────────────────────────────
+pathDefaults:
+  source: publisher
+  sourceOnDemand: false
+  record: false
+
+# ── Named paths ───────────────────────────────────────────────────────────────
+paths:
+  # Camera 0 — main entrance
+  cam0:
+    source: publisher
+
+  # Camera 1 — secondary view
+  cam1:
+    source: publisher
+
+  # Wildcard: accept any other path name published by DeepStream
+  "~.*":
+    source: publisher

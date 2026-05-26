@@ -1,0 +1,115 @@
+services:
+
+  # ─────────────────────────────────────────────
+  # NVIDIA DeepStream AI pipeline
+  # ─────────────────────────────────────────────
+  deepstream:
+    build:
+      context: .
+      dockerfile: docker/deepstream/Dockerfile
+    container_name: deepstream
+    environment:
+      NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
+      NVIDIA_DRIVER_CAPABILITIES: all
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: "1883"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-night_market}
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      MEDIAMTX_RTSP_HOST: mediamtx
+    volumes:
+      - ./deepstream_app:/app
+      - ./dataset:/data/videos:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+      mediamtx:
+        condition: service_started
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu, video, compute, utility]
+    networks:
+      - night-market-net
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────
+  # Eclipse Mosquitto — MQTT broker
+  # ─────────────────────────────────────────────
+  mosquitto:
+    image: eclipse-mosquitto:2.0
+    container_name: mosquitto
+    ports:
+      - "1883:1883"   # MQTT TCP
+      - "9001:9001"   # MQTT over WebSocket (for browser clients)
+    volumes:
+      - ./docker/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_logs:/mosquitto/log
+    networks:
+      - night-market-net
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────
+  # PostgreSQL — analytics data store
+  # ─────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-night_market}
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-admin} -d ${POSTGRES_DB:-night_market}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - night-market-net
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────
+  # MediaMTX — RTSP / HLS / WebRTC media server
+  # ─────────────────────────────────────────────
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: mediamtx
+    ports:
+      - "8554:8554"       # RTSP
+      - "8888:8888"       # HLS
+      - "8889:8889"       # WebRTC (HTTP signalling)
+      - "8890:8890"       # SRT
+      - "8189:8189/udp"   # WebRTC ICE (UDP)
+    volumes:
+      - ./docker/mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    networks:
+      - night-market-net
+    restart: unless-stopped
+
+# ─────────────────────────────────────────────
+# Named volumes
+# ─────────────────────────────────────────────
+volumes:
+  postgres_data:
+  mosquitto_data:
+  mosquitto_logs:
+
+# ─────────────────────────────────────────────
+# Internal bridge network
+# ─────────────────────────────────────────────
+networks:
+  night-market-net:
+    driver: bridge

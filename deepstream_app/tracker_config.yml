@@ -1,0 +1,34 @@
+%YAML:1.0
+################################################################################
+# NvMultiObjectTracker — ByteTrack-mode configuration
+# Used by nvmultiobjecttracker via libnvds_nvmultiobjecttracker.so
+################################################################################
+
+NvDCF:
+  # Maximum tracked objects per stream (set higher for dense crowd scenes)
+  maxTargetsPerStream: 300
+
+  # Minimum detector confidence to initialise a new track
+  minDetectorConfidence: 0.35
+
+  # Track lifecycle
+  probationAge: 3        # frames before a tentative track is confirmed
+  keepAge: 30            # frames a lost track is kept before deletion
+
+  # IoU-based matching (set useVisualTracker=0 for pure ByteTrack-style IoU)
+  useVisualTracker: 0
+  matchingScore: 0.30    # minimum IoU to associate detection with track
+
+  # Kalman filter smoothing
+  filterLr: 0.5
+  enableBboxUnClipping: 1
+
+  # Re-ID (disable for speed; enable when you add a re-ID model)
+  useReid: 0
+  outputReidTensor: 0
+
+  # Trajectory history length (frames)
+  maxHistory: 60
+
+  # Shadow tracking — keep unmatched tracks alive this many extra frames
+  maxShadowTrackingAge: 30

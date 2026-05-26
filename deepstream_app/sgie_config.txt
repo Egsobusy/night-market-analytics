@@ -1,0 +1,28 @@
+# Secondary GIE — Age/Gender classification
+# Operates on person crops produced by the primary GIE.
+
+[property]
+gpu-id=0
+net-scale-factor=0.007843137254902
+offsets=127.5;127.5;127.5
+
+model-engine-file=/app/models/sgie/model.engine
+labelfile-path=/app/models/sgie/labels.txt
+
+batch-size=16
+# 0=FP32  1=INT8  2=FP16
+network-mode=2
+num-detected-classes=4
+gie-unique-id=2
+
+# Run on crops from pgie (gie-unique-id=1), class 0 (person)
+operate-on-gie-id=1
+operate-on-class-ids=0
+
+is-classifier=1
+classifier-async-mode=1
+classifier-threshold=0.51
+
+# Minimum crop size to send to the classifier
+input-object-min-width=32
+input-object-min-height=64
