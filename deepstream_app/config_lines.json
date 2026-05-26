@@ -1,0 +1,32 @@
+{
+  "_comment": "Virtual line definitions for line-crossing IN/OUT counting.",
+  "_format": {
+    "line_id": "Unique string identifier referenced in MQTT events and the database zone_counts table.",
+    "x1,y1":   "Start point in normalised frame coordinates [0.0, 1.0].",
+    "x2,y2":   "End point in normalised frame coordinates [0.0, 1.0].",
+    "direction": "Objects crossing from right-to-left of the directed vector P1→P2 emit 'in'; left-to-right emit 'out'."
+  },
+  "lines": [
+    {
+      "line_id": "entrance-main",
+      "x1": 0.0,
+      "y1": 0.52,
+      "x2": 1.0,
+      "y2": 0.52
+    },
+    {
+      "line_id": "stall-row-A",
+      "x1": 0.35,
+      "y1": 0.0,
+      "x2": 0.35,
+      "y2": 1.0
+    },
+    {
+      "line_id": "stall-row-B",
+      "x1": 0.65,
+      "y1": 0.0,
+      "x2": 0.65,
+      "y2": 1.0
+    }
+  ]
+}
