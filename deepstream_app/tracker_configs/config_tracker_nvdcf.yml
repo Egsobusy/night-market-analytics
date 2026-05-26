@@ -1,0 +1,134 @@
+%YAML:1.0
+################################################################################
+#  NvDCF Tracker Configuration
+#  Plugin  : nvmultiobjecttracker
+#  Library : libnvds_nvmultiobjecttracker.so
+#  SDK     : NVIDIA DeepStream 7.1
+#
+#  NvDCF (NVIDIA Discriminative Correlation Filter) couples a GPU-accelerated
+#  visual correlation filter for appearance modelling with a Kalman filter for
+#  kinematic state prediction and an IoU-based fallback for unmatched tracks.
+#  It is recommended when identity stability matters more than raw throughput,
+#  or when Re-ID will be layered on top.
+################################################################################
+
+NvDCF:
+
+  # ── Global track-ID policy ─────────────────────────────────────────────────
+  # 1 = 64-bit IDs unique across all streams (required for multi-camera setups)
+  useUniqueID: 1
+
+  # ── Target capacity ────────────────────────────────────────────────────────
+  # Hard ceiling on simultaneous tracks per stream.  Allocates GPU memory
+  # proportionally — increase for denser scenes, lower to save VRAM.
+  maxTargetsPerStream: 300
+
+  # ── Track life-cycle ───────────────────────────────────────────────────────
+  # Frames a new detection must be observed consecutively before being promoted
+  # from TENTATIVE to ACTIVE and assigned a stable track_id.
+  # Higher values suppress spurious tracks; lower values improve recall.
+  probationAge: 3
+
+  # Frames an ACTIVE track can go unmatched (occluded) before deletion.
+  # During shadow-tracking the Kalman filter continues to predict position.
+  # 25 fps × 1.2 s = 30 frames.
+  keepAge: 30
+
+  # Additional frames of Kalman-only prediction beyond keepAge.
+  # Allows re-association of slowly re-appearing targets with the original ID.
+  maxShadowTrackingAge: 30
+
+  # ── Detection confidence gate ─────────────────────────────────────────────
+  # Detections below this threshold are not considered for new track creation.
+  # Should sit slightly above the PGIE pre-cluster-threshold.
+  minDetectorConfidence: 0.35
+
+  # ── Visual feature extraction ─────────────────────────────────────────────
+  # Colour Name features (11-dimensional, lighting-invariant histogram).
+  # Recommended ON for outdoor scenes with colour-distinctive clothing.
+  useColorNames: 1
+
+  # HOG (Histogram of Oriented Gradients) features.
+  # Adds texture information; improves accuracy in low-contrast scenes at the
+  # cost of ~15% extra compute per target.
+  useHog: 0
+
+  # FP32 feature maps (1) vs FP16 (0).  FP16 halves feature memory with
+  # negligible accuracy impact; recommended for Ampere/Ada GPUs.
+  useHighPrecisionFeature: 0
+
+  # Encoded crop size fed to the correlation filter.
+  # 0=16×16  1=24×24  2=32×32  3=48×48  4=64×64
+  # Larger levels capture more context but increase GPU occupancy per track.
+  featureImgSizeLevel: 4
+
+  # Search region multiplier around the Kalman-predicted bounding box.
+  # 1 = search region equals predicted bbox area.
+  # Increase to 1.5–2.0 for fast-moving targets or high camera frame-rate drop.
+  SearchRegionPaddingScale: 1
+
+  # ── Correlation filter update ─────────────────────────────────────────────
+  # Exponential moving-average rate for the filter coefficient update.
+  # 0.0 = static (no online learning)  1.0 = full refresh each frame.
+  # Low values (0.1–0.2) prevent drift in appearance; high values adapt faster.
+  filterLr: 0.15
+
+  # Per-channel weight adaptation rate (controls which feature channels
+  # the filter relies on most after observing the target).
+  filterChannelWeightsLr: 0.15
+
+  # Gaussian label bandwidth controlling sharpness of the training response.
+  # Lower values concentrate the peak but risk over-fitting to small targets.
+  gaussianSigma: 1.0
+
+  # ── IoU-based association fallback ────────────────────────────────────────
+  # Enable SORT-style IoU matching for tracks that the DCF filter failed to
+  # match (e.g., first frame after occlusion or large appearance change).
+  useIouMatching: 1
+
+  # 1 = Apply IoU matching as a second pass after DCF association.
+  iouMatchingFlag: 1
+
+  # Minimum IoU required to accept a DCF/IoU association.
+  # Tighten (0.4–0.5) in dense crowds to avoid cross-track contamination.
+  matchingScore: 0.30
+
+  # ── Kalman filter ─────────────────────────────────────────────────────────
+  # State vector: [cx, cy, w, h, vx, vy, vw, vh]
+  # Exponential smoothing rate for the velocity estimate update.
+  # 0.0 = constant velocity assumed  1.0 = velocity fully re-estimated each frame.
+  velocityLr: 0.05
+
+  # Clip the Kalman-predicted bbox to the frame boundary before feature extraction.
+  # Must be 1 to prevent out-of-bounds crop errors at frame edges.
+  enableBboxUnClipping: 1
+
+  # ── Per-target visual tracker (GPU DCF computation) ──────────────────────
+  # Set to 0 to fall back to IoU-only tracking (faster, less accurate).
+  useVisualTracker: 1
+
+  # Crop dimensions fed to the DCF.  Must be multiples of 8.
+  # Larger values improve accuracy for large targets; 80×80 is a good default
+  # for 1080p footage where pedestrians are 40–400 px tall.
+  visualTrackerWidth: 80
+  visualTrackerHeight: 80
+
+  # ── Re-ID (disabled — enable when a Re-ID engine is available) ───────────
+  # When enabled, appearance embeddings are extracted per track for long-range
+  # re-identification (e.g., across camera hand-offs).
+  useReid: 0
+
+  # Embedding dimensionality — must match the Re-ID model output size.
+  reidFeatureSize: 256
+
+  # Sliding window of past embeddings averaged for cosine similarity matching.
+  reidHistorySize: 100
+
+  # Cosine similarity threshold for re-identification acceptance.
+  reidSimilarityThreshold: 0.70
+
+  # Number of track crops batched per Re-ID inference call.
+  reidBatchSize: 100
+
+  # ── GPU device ─────────────────────────────────────────────────────────────
+  gpuId: 0

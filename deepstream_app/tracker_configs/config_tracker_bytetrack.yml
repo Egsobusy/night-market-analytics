@@ -1,0 +1,51 @@
+%YAML:1.0
+################################################################################
+#  ByteTrack Tracker Configuration
+#  Plugin  : nvmultiobjecttracker
+#  Library : libnvds_nvmultiobjecttracker.so
+#  SDK     : NVIDIA DeepStream 7.1
+#
+#  ByteTrack associates *every* detection box (both high- and low-confidence)
+#  in a two-stage IoU cascade, dramatically reducing identity switches in
+#  occluded, dense crowd scenes.
+#  Reference: https://arxiv.org/abs/2110.06864
+################################################################################
+
+NvByteTrack:
+
+  # ── Detection confidence thresholds ────────────────────────────────────────
+  # First-pass association uses only high-confidence detections.
+  # Value must be > trackLowThresh.  Tune against your PGIE score distribution.
+  trackHighThresh: 0.50
+
+  # Second-pass association considers detections in [trackLowThresh, trackHighThresh).
+  # Prevents permanently losing tracks behind brief occlusions or motion blur.
+  # Set to 0.0 to disable the second pass entirely.
+  trackLowThresh: 0.10
+
+  # A tentative tracklet must exceed this score to be promoted to a confirmed
+  # track and receive a stable track_id.  Set slightly above trackHighThresh
+  # to gate noisy initialisation.
+  newTrackThresh: 0.60
+
+  # ── Track buffer ────────────────────────────────────────────────────────────
+  # Maximum number of frames a lost track is kept alive (Kalman-predicted)
+  # before it is permanently deleted.
+  # Rule of thumb: fps * max_occlusion_seconds.
+  # 25 fps × 1.2 s = 30 frames.
+  trackBuffer: 30
+
+  # ── Association cost ────────────────────────────────────────────────────────
+  # Minimum IoU required to accept a detection-to-track assignment.
+  # Lower values allow matching across larger inter-frame displacements
+  # (fast-walking pedestrians, camera jitter).
+  # Typical range: 0.6 – 0.9.  Below 0.5 risks ID-switch in dense crowds.
+  matchThresh: 0.80
+
+  # ── Unique global track IDs ─────────────────────────────────────────────────
+  # 1 = assign 64-bit IDs unique across all streams in the batch.
+  # 0 = IDs restart per stream (risk of collision in multi-camera setups).
+  useUniqueID: 1
+
+  # ── GPU device ──────────────────────────────────────────────────────────────
+  gpuId: 0

@@ -1,0 +1,175 @@
+################################################################################
+#  nvinfer — Primary GIE Configuration
+#  Task      : Person detection (COCO class 0)
+#  Models    : YOLO v8 / RT-DETR  (select output/parser section below)
+#  Precision : FP16
+#  SDK       : NVIDIA DeepStream 7.1  |  TensorRT 8.6+
+################################################################################
+
+[property]
+
+# ── GPU & engine ──────────────────────────────────────────────────────────────
+gpu-id=0
+
+# TensorRT serialised engine.  MUST be compiled on the same GPU architecture
+# and CUDA/TRT version that will execute it — engines are NOT portable.
+# Naming convention: model_b<batch>_gpu<id>_<precision>.engine
+model-engine-file=models/pgie/model_b1_gpu0_fp16.engine
+
+# INT8 calibration cache — only read when network-mode=1.
+# Generated once from ~500 representative frames via the TRT calibrator.
+int8-calib-file=models/pgie/calibration_int8.cache
+
+# ── Inference precision ───────────────────────────────────────────────────────
+# 0 = FP32   1 = INT8 (requires int8-calib-file)   2 = FP16
+# FP16 on Ampere/Ada delivers ~2× FP32 throughput with <1% mAP regression
+# for well-trained YOLO/RT-DETR models.
+network-mode=2
+
+# ── Batching ──────────────────────────────────────────────────────────────────
+# Must match the --minShapes / --optShapes / --maxShapes batch dim used during
+# trtexec compilation.  For a single-stream deployment, 1 is sufficient.
+batch-size=1
+
+# ── Input pre-processing ──────────────────────────────────────────────────────
+# nvinfer applies:  output = (pixel_value - mean[c]) * net-scale-factor
+#
+# Standard YOLO normalisation → [0, 1]:
+#   net-scale-factor = 1/255 = 0.0039215697906911373
+#   offsets          = 0;0;0   (no mean subtraction)
+#
+# ImageNet normalisation → [-1, 1]  (uncomment for MobileNet-style backbones):
+#   net-scale-factor = 0.007843137254902
+#   offsets          = 127.5;127.5;127.5
+net-scale-factor=0.0039215697906911373
+offsets=0;0;0
+
+# Input tensor binding name — must match the ONNX graph input node name.
+# Verify with:  polygraphy inspect model model.onnx --mode=onnx
+input-blob-name=images
+
+# Input dimensions in C;H;W order (no batch dimension).
+# 1088 = nearest multiple of 32 ≥ 1080  (required by YOLO stride-32 backbone).
+# Letterboxing pads the 1080-line source to 1088 before inference.
+infer-dims=3;1088;1920
+
+# 0 = NCHW  (PyTorch / ONNX default — use for YOLO, RT-DETR)
+# 1 = NHWC  (TensorFlow default)
+network-input-order=0
+
+# Resize algorithm applied when source resolution ≠ infer-dims.
+# 0 = Nearest-neighbour (fast, blocky)   1 = Bilinear (recommended)
+scaling-filter=1
+
+# Hardware unit for the resize + letterbox operation.
+# 0 = VIC engine (Jetson only)   1 = GPU CUDA kernel (use on dGPU / WSL2)
+scaling-compute-hw=1
+
+# Preserve source aspect ratio by letterboxing (black border padding).
+# Required for YOLO models to avoid aspect-ratio distortion that degrades mAP.
+maintain-aspect-ratio=1
+
+# Pad symmetrically (equal borders on both sides).
+# Must be 1 when maintain-aspect-ratio=1 to match typical YOLO pre-processing.
+symmetric-padding=1
+
+# ── Model metadata ────────────────────────────────────────────────────────────
+# num-detected-classes must equal the number of class channels in the model
+# output tensor (80 for COCO-trained YOLOv8 / RT-DETR).
+# Class filtering is handled per-class in the [class-attrs-*] sections below.
+num-detected-classes=80
+labelfile-path=models/pgie/labels_coco80.txt
+
+# Unique identifier referenced by downstream elements:
+#   nvmultiobjecttracker  → tracks objects from this GIE
+#   nvinfer SGIE          → operates-on-gie-id=1
+#   nvmsgbroker           → attaches metadata from this GIE
+gie-unique-id=1
+
+# 0 = detector (outputs bounding boxes)   1 = classifier (outputs class labels)
+is-classifier=0
+
+# Run inference every (interval + 1) frames.
+# 0 = every frame  |  1 = every other frame (halves GPU load, adds 1-frame lag)
+interval=0
+
+# 0 = synchronous (lower latency)   1 = asynchronous (higher multi-stream throughput)
+async-mode=0
+
+# ── Output layer mapping ──────────────────────────────────────────────────────
+# ┌─ YOLO v8 / v9 ─────────────────────────────────────────────────────────────
+# │  Single output tensor from the ONNX export (no built-in NMS):
+# │    output0  shape: [batch, 84, 8400]
+# │             84 = 4 (cx,cy,w,h) + 80 (class scores)
+# │             8400 = anchors across 3 scales (80×60 + 40×30 + 20×15)
+output-blob-names=output0
+
+# ┌─ RT-DETR ───────────────────────────────────────────────────────────────────
+# │  Three decoded output tensors (NMS already applied inside the model):
+# │    labels  [batch, 300]          integer class IDs
+# │    boxes   [batch, 300, 4]       (cx, cy, w, h) — normalised to [0,1]
+# │    scores  [batch, 300]          confidence scores
+#output-blob-names=labels;boxes;scores
+
+# ── Custom bounding-box parser ────────────────────────────────────────────────
+# nvinfer cannot natively decode YOLO v8 / RT-DETR output tensors.
+# A custom shared library implements the NvDsInferParseCustom* function.
+#
+# Build instructions: see deepstream_app/nvdsinfer_custom/README.md
+#
+# ┌─ YOLO v8 parser ────────────────────────────────────────────────────────────
+parse-bbox-func-name=NvDsInferParseCustomYoloV8
+custom-lib-path=/app/nvdsinfer_custom/libnvdsinfer_custom_impl_Yolo.so
+
+# ┌─ RT-DETR parser ────────────────────────────────────────────────────────────
+#parse-bbox-func-name=NvDsInferParseCustomRTDETR
+#custom-lib-path=/app/nvdsinfer_custom/libnvdsinfer_custom_impl_RTDETR.so
+
+# ── Post-processing / clustering ──────────────────────────────────────────────
+# cluster-mode selects the box clustering algorithm applied after the custom
+# parser returns raw detections:
+#   0 = None     — model output is already NMS-filtered (RT-DETR)
+#   1 = DBSCAN   — density clustering, no score-based suppression
+#   2 = NMS      — standard Non-Maximum Suppression (YOLO v8 without built-in NMS)
+#   3 = NMS then DBSCAN
+#   4 = DBSCAN then NMS (hybrid)
+cluster-mode=2                  # NMS  →  use for YOLO v8
+#cluster-mode=0                 # None →  use for RT-DETR
+
+# Expose raw output tensors as NvDsTensorMeta attached to NvDsBatchMeta.
+# Required if a Python GStreamer probe needs to read logit tensors directly.
+# Disable in production to reduce metadata memory allocation.
+#output-tensor-meta=1
+
+################################################################################
+#  Per-class detection thresholds
+#
+#  Strategy: suppress all 80 COCO classes globally via [class-attrs-all],
+#  then override class 0 (person) with tuned operational thresholds.
+#  A pre-cluster-threshold > 1.0 is physically unreachable (scores ∈ [0,1])
+#  and therefore acts as an unconditional suppression gate.
+################################################################################
+
+[class-attrs-all]
+# Suppress every class by default.
+pre-cluster-threshold=1.1
+nms-iou-threshold=0.45
+topk=300
+
+# ── Class 0: person ───────────────────────────────────────────────────────────
+# pre-cluster-threshold: lower = higher recall, more false positives.
+#   Start at 0.30 and tune upward until false-positive rate is acceptable.
+# nms-iou-threshold: 0.45 is standard for pedestrian detection.
+#   Lower (0.30) in dense crowds to suppress duplicate boxes on clustered people.
+# detected-min-w/h: reject detections smaller than realistic person projections
+#   at the camera distance.  Calibrate from your specific camera FOV.
+# detected-max-w/h: reject full-frame blobs (common false positive from glare
+#   or occlusion artefacts that score highly as "person").
+[class-attrs-0]
+pre-cluster-threshold=0.30
+nms-iou-threshold=0.45
+topk=200
+detected-min-w=20
+detected-min-h=40
+detected-max-w=1800
+detected-max-h=1080

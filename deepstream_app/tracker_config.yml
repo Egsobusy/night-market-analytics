@@ -1,34 +1,18 @@
 %YAML:1.0
 ################################################################################
-# NvMultiObjectTracker — ByteTrack-mode configuration
-# Used by nvmultiobjecttracker via libnvds_nvmultiobjecttracker.so
+#  Tracker profile selector
+#  Referenced by [tracker] ll-config-file in source_config.txt
+#
+#  Full low-level profiles live in tracker_configs/:
+#    tracker_configs/config_tracker_bytetrack.yml  — pure IoU, low overhead
+#    tracker_configs/config_tracker_nvdcf.yml       — DCF visual + IoU, robust
+#
+#  To switch profiles, update ll-config-file in source_config.txt to point
+#  at the desired file in tracker_configs/.
+#
+#  Active profile: ByteTrack (default for crowd analytics)
 ################################################################################
 
-NvDCF:
-  # Maximum tracked objects per stream (set higher for dense crowd scenes)
-  maxTargetsPerStream: 300
-
-  # Minimum detector confidence to initialise a new track
-  minDetectorConfidence: 0.35
-
-  # Track lifecycle
-  probationAge: 3        # frames before a tentative track is confirmed
-  keepAge: 30            # frames a lost track is kept before deletion
-
-  # IoU-based matching (set useVisualTracker=0 for pure ByteTrack-style IoU)
-  useVisualTracker: 0
-  matchingScore: 0.30    # minimum IoU to associate detection with track
-
-  # Kalman filter smoothing
-  filterLr: 0.5
-  enableBboxUnClipping: 1
-
-  # Re-ID (disable for speed; enable when you add a re-ID model)
-  useReid: 0
-  outputReidTensor: 0
-
-  # Trajectory history length (frames)
-  maxHistory: 60
-
-  # Shadow tracking — keep unmatched tracks alive this many extra frames
-  maxShadowTrackingAge: 30
+# This file is intentionally minimal — it delegates to the profile files above.
+# Keeping runtime parameters in dedicated profile files makes A/B comparison
+# (ByteTrack vs NvDCF) a one-line change in source_config.txt.
