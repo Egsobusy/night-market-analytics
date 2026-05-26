@@ -1,0 +1,51 @@
+"""
+Night Market Analytics — FastAPI Backend
+"""
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from mqtt_consumer import consume
+from routers import analytics, websocket
+
+logging.basicConfig(
+    format="%(asctime)s [%(levelname)-8s] %(name)s — %(message)s",
+    datefmt="%H:%M:%S",
+    level=logging.INFO,
+)
+log = logging.getLogger("main")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    task = asyncio.create_task(consume())
+    log.info("MQTT consumer started")
+    yield
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    log.info("MQTT consumer stopped")
+
+
+app = FastAPI(title="Night Market Analytics", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(analytics.router, prefix="/api")
+app.include_router(websocket.router)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
