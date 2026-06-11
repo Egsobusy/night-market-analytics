@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Any, List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 # ── Inbound (MQTT-parsed, written to DB) ─────────────────────────────────────
@@ -35,12 +35,11 @@ class ZoneCountCreate(BaseModel):
 # ── Outbound (API responses) ──────────────────────────────────────────────────
 
 class HourlyTraffic(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     hour:    datetime
     entries: int
     exits:   int
-
-    class Config:
-        from_attributes = True
 
 
 class DemographicSummary(BaseModel):

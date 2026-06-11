@@ -4,7 +4,14 @@ Night Market Analytics — FastAPI Backend
 
 import asyncio
 import logging
+import sys
 from contextlib import asynccontextmanager
+
+# Windows dev hosts default to the Proactor event loop, which lacks the
+# add_reader/add_writer support aiomqtt needs.  Force the selector loop on
+# Windows.  No-op on Linux/WSL (the real deployment target).
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
