@@ -17,12 +17,15 @@
 #    Finetuned  : python3 -c "from ultralytics import YOLO; YOLO('finetuned/best.pt').export(format='onnx')"
 #
 #  trtexec compilation (run inside the DeepStream container):
+#    Build with a DYNAMIC batch so one engine serves 1–3 cameras.  The batched
+#    pipeline (main.py) sets nvinfer batch-size = number of --source URIs, and
+#    the engine's maxShapes batch MUST be ≥ that count or inference fails.
 #    trtexec --onnx=<model>.onnx \
-#            --saveEngine=<model>_b1_gpu0_fp16.engine \
+#            --saveEngine=<model>_b3_gpu0_fp16.engine \
 #            --fp16 \
 #            --minShapes=images:1x3x1088x1920 \
-#            --optShapes=images:1x3x1088x1920 \
-#            --maxShapes=images:1x3x1088x1920
+#            --optShapes=images:3x3x1088x1920 \
+#            --maxShapes=images:3x3x1088x1920
 ################################################################################
 
 [property]
@@ -31,10 +34,10 @@
 gpu-id=0
 
 # [SWITCH] Pretrained COCO YOLO26 (person = class 0, 80 total classes)
-model-engine-file=models/pgie/pretrained/yolo26n_b1_gpu0_fp16.engine
+model-engine-file=models/pgie/pretrained/yolo26n_b3_gpu0_fp16.engine
 
 # [SWITCH] Finetuned night market YOLO26 (uncomment to activate)
-#model-engine-file=models/pgie/finetuned/best_b1_gpu0_fp16.engine
+#model-engine-file=models/pgie/finetuned/best_b3_gpu0_fp16.engine
 
 # INT8 calibration cache — only used when network-mode=1
 int8-calib-file=models/pgie/pretrained/calibration_int8.cache
@@ -44,8 +47,9 @@ int8-calib-file=models/pgie/pretrained/calibration_int8.cache
 network-mode=2
 
 # ── Batching ──────────────────────────────────────────────────────────────────
-# Must match --optShapes batch dimension used in trtexec.
-batch-size=1
+# main.py overrides this at runtime to the number of cameras (--source count).
+# Keep ≤ the engine's maxShapes batch dimension built with trtexec (see header).
+batch-size=3
 
 # ── Input pre-processing ──────────────────────────────────────────────────────
 # YOLO26 normalisation: pixel → [0, 1]
@@ -53,11 +57,11 @@ batch-size=1
 net-scale-factor=0.0039215697906911373
 offsets=0;0;0
 
-# Input tensor name — matches ONNX graph node (verify: polygraphy inspect model.onnx)
-input-blob-name=images
-
-# C;H;W — 1088 is nearest stride-32 multiple above 1080
-infer-dims=3;1088;1920
+# C;H;W — 640 for pretrained COCO | 1088;1920 for finetuned (stride-32 multiple ≥ 1080)
+# [SWITCH] pretrained:
+infer-dims=3;640;640
+# [SWITCH] finetuned (uncomment):
+#infer-dims=3;1088;1920
 
 # 0=NCHW (PyTorch default)  1=NHWC
 network-input-order=0
@@ -84,7 +88,6 @@ labelfile-path=models/pgie/labels_coco80.txt
 gie-unique-id=1
 is-classifier=0
 interval=0
-async-mode=0
 
 # ── Output layer ─────────────────────────────────────────────────────────────
 # YOLO26 one-to-one head produces a single output tensor "output0"

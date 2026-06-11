@@ -20,3 +20,11 @@ id=NightMarket_Cam1
 location=0.0;0.0;0.0
 description=Night Market Secondary View — Camera 1
 coordinate=0.0;0.0;0.0
+
+[sensor2]
+enable=1
+type=Camera
+id=NightMarket_Cam2
+location=0.0;0.0;0.0
+description=Night Market Third View — Camera 2
+coordinate=0.0;0.0;0.0
