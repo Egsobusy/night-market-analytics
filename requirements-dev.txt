@@ -1,0 +1,6 @@
+# Dev/test dependencies for the pyds-free unit tests (run on any machine, no GPU).
+#   pip install -r requirements-dev.txt
+#   python -m pytest deepstream_app/tests backend/tests -v
+numpy>=1.24
+pydantic>=2.10
+pytest>=8.0
