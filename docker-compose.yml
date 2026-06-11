@@ -11,6 +11,7 @@ services:
     environment:
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
       NVIDIA_DRIVER_CAPABILITIES: all
+      NVIDIA_DISABLE_REQUIRE: "1"   # bypass SM-version check for Blackwell (RTX 50xx)
       MQTT_BROKER_HOST: mosquitto
       MQTT_BROKER_PORT: "1883"
       POSTGRES_HOST: postgres
@@ -22,6 +23,7 @@ services:
     volumes:
       - ./deepstream_app:/app
       - ./dataset:/data/videos:ro
+      - ./scripts:/scripts:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,6 +95,7 @@ services:
       - "8889:8889"       # WebRTC (HTTP signalling)
       - "8890:8890"       # SRT
       - "8189:8189/udp"   # WebRTC ICE (UDP)
+      - "9997:9997"       # MediaMTX management API
     volumes:
       - ./docker/mediamtx/mediamtx.yml:/mediamtx.yml:ro
     networks:

@@ -9,6 +9,7 @@ dataset/
 
 # Model weight & compiled files — large binaries, generate locally
 **/*.engine
+**/*.so
 **/*.cache
 **/*.trt
 **/*.onnx

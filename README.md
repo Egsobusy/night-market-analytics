@@ -285,21 +285,30 @@ python3 /app/main.py \
 `nvdcf` is recommended for live cameras with mild motion blur or
 occlusion; `bytetrack` is the default for high-throughput dense scenes.
 
-### 5.3 Multiple sources / multiple stream names
+### 5.3 Multiple sources (single batched pipeline)
 
-Spawn one pipeline per source, each publishing to a distinct MediaMTX path:
+Repeat `--source` (and optionally `--stream-name`) — **one** process batches all
+cameras through a single `nvstreammux` (batch-size = camera count) and one GPU
+context, then splits them back out per camera with `nvstreamdemux` for separate
+RTSP egress paths:
 
 ```bash
-# Camera 0 — main entrance
-python3 /app/main.py --source rtsp://cam-A/stream --stream-name cam0 &
-
-# Camera 1 — secondary view
-python3 /app/main.py --source rtsp://cam-B/stream --stream-name cam1 &
+python3 /app/main.py \
+    --source rtsp://cam-A/stream --stream-name cam0 \
+    --source rtsp://cam-B/stream --stream-name cam1 \
+    --tracker nvdcf
 ```
 
-The Mosquitto broker, FastAPI consumer, and React frontend all multiplex
-the two sources automatically — every payload carries the originating
-`source_id` / `sensor.id` set in `msgconv_config.txt`.
+This is preferred over one-process-per-camera: it shares a single inference and
+tracking pass across streams instead of N independent pipelines with batch-size 1.
+
+> **Engine requirement:** the TensorRT engine must be built with a dynamic batch
+> whose `maxShapes` batch ≥ the number of cameras (see §4c / `TESTING.md`).
+> `main.py` sets `nvinfer batch-size` to the `--source` count at runtime.
+
+The Mosquitto broker, FastAPI consumer, and React frontend multiplex all sources
+automatically — every payload carries the originating `source_id` / `sensor.id`
+set in `msgconv_config.txt`.
 
 ### 5.4 Stop and tear down
 
@@ -318,20 +327,24 @@ docker compose down -v           # also wipe postgres/mosquitto data
 
 ```
 python3 main.py [-h]
-                --source URI
+                --source URI [--source URI ...]
+                [--stream-name NAME ...]
                 [--tracker {bytetrack,nvdcf}]
-                [--stream-name NAME]
                 [--no-rtsp]
                 [--lines PATH]
 ```
 
 | Flag             | Default                       | Description                                                                |
 | ---------------- | ----------------------------- | -------------------------------------------------------------------------- |
-| `--source`       | *(required)*                  | `file:///` or `rtsp://` URI for `uridecodebin`                             |
+| `--source`       | *(required, repeatable)*      | `file:///` or `rtsp://` URI. Repeat once per camera; all are batched.      |
+| `--stream-name`  | `cam0, cam1, …`               | RTSP egress path per source: `rtsp://mediamtx:8554/<name>`. Repeat to match.|
 | `--tracker`      | `bytetrack`                   | Selects `tracker_configs/config_tracker_<name>.yml`                        |
-| `--stream-name`  | `cam0`                        | RTSP egress path: `rtsp://mediamtx:8554/<name>`                            |
-| `--no-rtsp`      | `False`                       | Replace RTSP branch with `fakesink` (benchmarking)                         |
+| `--no-rtsp`      | `False`                       | Replace RTSP egress with `fakesink` (benchmarking)                         |
 | `--lines`        | `config_lines.json`           | Override the virtual-line definition file                                  |
+
+Runtime tuning is via environment variables (see `deepstream_app/config.py`):
+`NM_MUXER_W/H`, `NM_HEATMAP_ROWS/COLS/INTERVAL`, `NM_EVICT_GRACE_FRAMES`,
+`NM_MAX_TRACK_STATE`, `NM_STATS_INTERVAL_S`, `NM_ENC_BITRATE`.
 
 ---
 
