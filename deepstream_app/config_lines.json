@@ -4,7 +4,7 @@
     "line_id": "Unique string identifier referenced in MQTT events and the database zone_counts table.",
     "x1,y1":   "Start point in normalised frame coordinates [0.0, 1.0].",
     "x2,y2":   "End point in normalised frame coordinates [0.0, 1.0].",
-    "direction": "Objects crossing from right-to-left of the directed vector P1→P2 emit 'in'; left-to-right emit 'out'."
+    "direction": "Objects crossing onto the RIGHT side of the directed vector P1->P2 (screen coords, y down) emit 'in'; onto the LEFT side emit 'out'. The OSD/UI draw a green tick at the line midpoint pointing toward the IN side."
   },
   "lines": [
     {

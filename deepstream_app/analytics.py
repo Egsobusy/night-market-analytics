@@ -49,14 +49,23 @@ class VirtualLine:
 
     The sign of the 2-D cross product of (P1→P2) with (P1→point) tells us which
     side of the line the point is on.  A change of sign between two consecutive
-    observations of the same track means the track crossed the line.
+    observations of the same track means the track crossed the (infinite) line;
+    ``crossing_param`` additionally checks that the crossing happened within the
+    drawn segment, so walking past an endpoint never counts.
 
-    Direction convention (matches config_lines.json docs):
-      sign goes − → +  ⇒  "in"
-      sign goes + → −  ⇒  "out"
+    Direction convention (screen coordinates, y grows downward):
+      sign goes − → +  ⇒  "in"   (track moves onto the RIGHT side of P1→P2)
+      sign goes + → −  ⇒  "out"  (track moves onto the LEFT  side of P1→P2)
+
+    "Right side of P1→P2" = the side the normal (-dy, dx) points to.  The UI
+    draws this normal as the IN arrow so the convention is visible to the user.
     """
 
     __slots__ = ("line_id", "p1", "p2")
+
+    # Tolerance beyond the segment endpoints (fraction of segment length) so a
+    # person crossing exactly at an endpoint is not lost to float jitter.
+    ENDPOINT_SLACK = 0.02
 
     def __init__(self, line_id: str, x1: float, y1: float, x2: float, y2: float) -> None:
         self.line_id = line_id
@@ -69,6 +78,25 @@ class VirtualLine:
             (self.p2[0] - self.p1[0]) * (y - self.p1[1])
             - (self.p2[1] - self.p1[1]) * (x - self.p1[0])
         )
+
+    def crossing_param(self, ax: float, ay: float, bx: float, by: float) -> Optional[float]:
+        """
+        Intersection parameter t of the movement segment A→B with this line,
+        where the intersection point is P1 + t·(P2−P1).  Returns None when the
+        two segments do not actually intersect (parallel, or the track crossed
+        the infinite line beyond the drawn endpoints).
+        """
+        rx, ry = self.p2[0] - self.p1[0], self.p2[1] - self.p1[1]
+        sx, sy = bx - ax, by - ay
+        denom = rx * sy - ry * sx
+        if denom == 0.0:
+            return None
+        qpx, qpy = ax - self.p1[0], ay - self.p1[1]
+        t = (qpx * sy - qpy * sx) / denom          # position along P1→P2
+        u = (qpx * ry - qpy * rx) / denom          # position along A→B
+        if -self.ENDPOINT_SLACK <= t <= 1.0 + self.ENDPOINT_SLACK and 0.0 <= u <= 1.0:
+            return t
+        return None
 
 
 class LineCrossingTracker:
@@ -91,11 +119,47 @@ class LineCrossingTracker:
     the dict far below it.
     """
 
-    def __init__(self, lines: List[VirtualLine], max_state: int = 5000) -> None:
-        self.lines = lines
+    def __init__(
+        self,
+        lines: Optional[List[VirtualLine]] = None,
+        max_state: int = 5000,
+        lines_by_source: Optional[Dict[int, List[VirtualLine]]] = None,
+    ) -> None:
+        # lines_by_source takes priority; lines is the global fallback for all sources
+        self._global_lines: List[VirtualLine] = list(lines or [])
+        self._lines_by_source: Dict[int, List[VirtualLine]] = dict(lines_by_source or {})
         self.max_state = max_state
-        # key -> (last_side, last_frame)
-        self._state: Dict[Tuple[int, int, str], Tuple[float, int]] = {}
+        # key -> (last_side, last_x, last_y, last_frame)
+        self._state: Dict[Tuple[int, int, str], Tuple[float, float, float, int]] = {}
+        # (source_id, line_id) -> {"in": n, "out": n} — cumulative since start
+        self._counts: Dict[Tuple[int, str], Dict[str, int]] = {}
+
+    def set_lines(self, lines_by_source: Dict[int, List[VirtualLine]]) -> None:
+        """Hot-swap line sets per source. Atomic dict replace — safe under the GIL."""
+        self._lines_by_source = lines_by_source
+        # Drop counters for lines that no longer exist on their source
+        valid = {
+            (src, line.line_id)
+            for src, lines in lines_by_source.items()
+            for line in lines
+        }
+        self._counts = {k: v for k, v in self._counts.items() if k in valid}
+
+    def counts_for(self, source_id: int) -> Dict[str, Dict[str, int]]:
+        """{line_id: {"in": n, "out": n}} for one source — for OSD display."""
+        return {
+            line.line_id: self._counts.get((source_id, line.line_id), {"in": 0, "out": 0})
+            for line in self._lines_for(source_id)
+        }
+
+    def _lines_for(self, source_id: int) -> List[VirtualLine]:
+        if self._lines_by_source:
+            return self._lines_by_source.get(source_id, [])
+        return self._global_lines
+
+    def lines_for(self, source_id: int) -> List[VirtualLine]:
+        """Public accessor — the OSD overlay needs the active lines per source."""
+        return self._lines_for(source_id)
 
     def update(
         self,
@@ -115,33 +179,49 @@ class LineCrossingTracker:
         ts = time.time() if timestamp is None else timestamp
         events: List[Dict] = []
 
-        for line in self.lines:
+        for line in self._lines_for(source_id):
             current = line.side(norm_x, norm_y)
             key = (source_id, track_id, line.line_id)
             prev_entry = self._state.get(key)
 
             if prev_entry is not None:
-                prev_side = prev_entry[0]
-                # Only count a crossing when both sides are unambiguous and the
-                # sign actually flips.  Exactly-on-the-line (0.0) is ignored so a
-                # track grazing the line does not emit spurious events.
-                if prev_side != 0.0 and current != 0.0 and prev_side * current < 0:
+                prev_side, prev_x, prev_y = prev_entry[0], prev_entry[1], prev_entry[2]
+                # Count a crossing only when: both sides are unambiguous, the
+                # sign flips, AND the movement segment intersects the drawn
+                # segment (not just the infinite line).  Exactly-on-the-line
+                # (0.0) is ignored so a track grazing the line does not emit
+                # spurious events.
+                if (
+                    prev_side != 0.0
+                    and current != 0.0
+                    and prev_side * current < 0
+                    and line.crossing_param(prev_x, prev_y, norm_x, norm_y) is not None
+                ):
+                    direction = "in" if current > 0 else "out"
+                    counts = self._counts.setdefault(
+                        (source_id, line.line_id), {"in": 0, "out": 0}
+                    )
+                    counts[direction] += 1
                     events.append({
                         "line_id": line.line_id,
-                        "direction": "in" if current > 0 else "out",
+                        "direction": direction,
                         "track_id": int(track_id),
                         "source_id": int(source_id),
                         "timestamp": ts,
                     })
 
-            self._state[key] = (current, frame_idx)
+            self._state[key] = (current, norm_x, norm_y, frame_idx)
 
         return events
 
     def evict(self, source_id: int, track_id: int) -> None:
         """Drop all line state for a track that has left the scene."""
-        for line in self.lines:
+        for line in self._lines_for(source_id):
             self._state.pop((source_id, track_id, line.line_id), None)
+        # Also clear any stale keys from previously removed lines
+        stale = [k for k in self._state if k[0] == source_id and k[1] == track_id]
+        for k in stale:
+            del self._state[k]
 
     def prune(self) -> int:
         """
@@ -152,7 +232,7 @@ class LineCrossingTracker:
         excess = len(self._state) - self.max_state
         if excess <= 0:
             return 0
-        oldest = sorted(self._state, key=lambda k: self._state[k][1])[:excess]
+        oldest = sorted(self._state, key=lambda k: self._state[k][-1])[:excess]
         for k in oldest:
             del self._state[k]
         log.warning("LineCrossingTracker pruned %d stale entries (cap=%d)", excess, self.max_state)

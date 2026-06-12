@@ -69,4 +69,8 @@ paths:
     source: rtsp://deepstream:8556/cam0
   cam1:
     source: rtsp://deepstream:8556/cam1
+  cam2:
+    source: rtsp://deepstream:8556/cam2
+  cam3:
+    source: rtsp://deepstream:8556/cam3
   "~.*": {}

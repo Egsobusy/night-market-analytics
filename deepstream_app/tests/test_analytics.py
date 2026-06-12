@@ -94,6 +94,52 @@ def test_prune_enforces_hard_cap():
     assert len(t) == 10
 
 
+def test_no_event_beyond_segment_endpoints():
+    """Sign flips across the infinite line but outside the drawn segment must not count."""
+    short = VirtualLine("short", 0.4, 0.5, 0.6, 0.5)   # centre 20%-wide segment
+    t = LineCrossingTracker([short])
+    # Track walks downward far to the left of the segment (x=0.1)
+    t.update(0, 1, 0.1, 0.3, frame_idx=1)
+    assert t.update(0, 1, 0.1, 0.7, frame_idx=2) == []
+    # And far to the right (x=0.9)
+    t.update(0, 2, 0.9, 0.3, frame_idx=1)
+    assert t.update(0, 2, 0.9, 0.7, frame_idx=2) == []
+    # But through the middle it counts
+    t.update(0, 3, 0.5, 0.3, frame_idx=1)
+    assert len(t.update(0, 3, 0.5, 0.7, frame_idx=2)) == 1
+
+
+def test_crossing_param_inside_and_outside():
+    assert CENTRE.crossing_param(0.5, 0.3, 0.5, 0.7) == pytest.approx(0.5)
+    assert CENTRE.crossing_param(2.0, 0.3, 2.0, 0.7) is None    # beyond P2
+    assert CENTRE.crossing_param(0.2, 0.3, 0.3, 0.4) is None    # does not reach the line
+
+
+def test_in_direction_is_right_of_arrow():
+    """For P1→P2 pointing right (+x), IN = crossing downward (right side, y-down coords)."""
+    t = LineCrossingTracker([CENTRE])
+    t.update(0, 1, 0.5, 0.3, frame_idx=1)
+    assert t.update(0, 1, 0.5, 0.7, frame_idx=2)[0]["direction"] == "in"
+    # Reversed line: P2→P1 flips the convention
+    rev = VirtualLine("rev", 1.0, 0.5, 0.0, 0.5)
+    t2 = LineCrossingTracker([rev])
+    t2.update(0, 1, 0.5, 0.3, frame_idx=1)
+    assert t2.update(0, 1, 0.5, 0.7, frame_idx=2)[0]["direction"] == "out"
+
+
+def test_counts_accumulate_per_line():
+    t = LineCrossingTracker([CENTRE])
+    t.update(0, 1, 0.5, 0.3, frame_idx=1)
+    t.update(0, 1, 0.5, 0.7, frame_idx=2)   # in
+    t.update(0, 1, 0.5, 0.3, frame_idx=3)   # out
+    t.update(0, 2, 0.5, 0.7, frame_idx=3)
+    t.update(0, 2, 0.5, 0.3, frame_idx=4)   # out
+    counts = t.counts_for(0)
+    assert counts["centre"] == {"in": 1, "out": 2}
+    # other sources are independent and start at zero
+    assert t.counts_for(1) == {"centre": {"in": 0, "out": 0}}
+
+
 # ── TrackRegistry (occlusion-tolerant eviction) ──────────────────────────────
 
 def test_registry_keeps_track_within_grace():

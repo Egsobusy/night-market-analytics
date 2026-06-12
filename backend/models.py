@@ -1,6 +1,7 @@
 from datetime import datetime
-from sqlalchemy import BigInteger, Float, Integer, String, DateTime, func
-from sqlalchemy.orm import Mapped, mapped_column
+from typing import List
+from sqlalchemy import BigInteger, Boolean, Float, ForeignKey, Integer, String, Text, DateTime, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database import Base
 
 
@@ -41,3 +42,34 @@ class ZoneCount(Base):
     zone_id:     Mapped[str]      = mapped_column(String(64), nullable=False)
     count:       Mapped[int]      = mapped_column(Integer, default=0)
     direction:   Mapped[str | None] = mapped_column(String(8))   # in|out
+
+
+class Camera(Base):
+    __tablename__ = "cameras"
+
+    id:         Mapped[int]      = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    name:       Mapped[str]      = mapped_column(String(64), unique=True, nullable=False)
+    uri:        Mapped[str]      = mapped_column(Text, nullable=False)
+    type:       Mapped[str]      = mapped_column(String(8), nullable=False, default="rtsp")
+    enabled:    Mapped[bool]     = mapped_column(Boolean, nullable=False, default=True)
+    sort_order: Mapped[int]      = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    lines:      Mapped[List["CameraLine"]] = relationship(
+        "CameraLine", back_populates="camera", cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class CameraLine(Base):
+    __tablename__ = "camera_lines"
+    __table_args__ = (UniqueConstraint("camera_id", "line_id"),)
+
+    id:        Mapped[int]   = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    camera_id: Mapped[int]   = mapped_column(BigInteger, ForeignKey("cameras.id", ondelete="CASCADE"), nullable=False)
+    line_id:   Mapped[str]   = mapped_column(String(64), nullable=False)
+    x1:        Mapped[float] = mapped_column(Float(53), nullable=False)
+    y1:        Mapped[float] = mapped_column(Float(53), nullable=False)
+    x2:        Mapped[float] = mapped_column(Float(53), nullable=False)
+    y2:        Mapped[float] = mapped_column(Float(53), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    camera:    Mapped["Camera"] = relationship("Camera", back_populates="lines")

@@ -1,0 +1,204 @@
+import { useEffect, useState } from "react";
+import {
+  BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+} from "recharts";
+import {
+  fetchHourlyTraffic, fetchTimeline, fetchDemographics, fetchZones, fetchCameras,
+} from "../api/http";
+
+const COLORS = ["#4f8ef7", "#38a169", "#d69e2e", "#e53e3e", "#805ad5", "#dd6b20"];
+const TT = {
+  contentStyle: { background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 6, fontSize: 12 },
+  labelStyle:   { color: "var(--text-sec)" },
+  itemStyle:    { color: "var(--text-pri)" },
+};
+const AXIS = { fill: "#718096", fontSize: 11 };
+
+function fmt(dt) {
+  if (!dt) return "";
+  return new Date(dt).toLocaleDateString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
+export default function AnalyticsDashboard() {
+  const [cameras, setCameras]   = useState([]);
+  const [streamId, setStreamId] = useState("");
+  const [startDate, setStart]   = useState(() => {
+    const d = new Date(); d.setDate(d.getDate() - 7); return d.toISOString().slice(0, 16);
+  });
+  const [endDate, setEnd]       = useState(() => new Date().toISOString().slice(0, 16));
+
+  const [hourly, setHourly]     = useState([]);
+  const [timeline, setTimeline] = useState([]);
+  const [demo, setDemo]         = useState({ gender: {}, age_groups: {} });
+  const [zones, setZones]       = useState([]);
+  const [loading, setLoading]   = useState(false);
+
+  useEffect(() => {
+    fetchCameras().then(r => setCameras(r.data)).catch(() => {});
+  }, []);
+
+  const load = () => {
+    setLoading(true);
+    const params = {
+      start: new Date(startDate).toISOString(),
+      end:   new Date(endDate).toISOString(),
+      ...(streamId ? { stream_id: streamId } : {}),
+    };
+    Promise.all([
+      fetchHourlyTraffic({ ...params, hours: 24 * 8 }),
+      fetchTimeline({ ...params, minutes: 60 * 24 * 8 }),
+      fetchDemographics({ ...params, hours: 24 * 8 }),
+      fetchZones({ ...params, hours: 24 * 8 }),
+    ]).then(([h, t, d, z]) => {
+      setHourly(h.data.map(r => ({ ...r, hour: new Date(r.hour).toLocaleDateString("en-US", { month: "short", day: "numeric", hour: "2-digit" }) })));
+      setTimeline(t.data.map(r => ({ ...r, ts: new Date(r.ts).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) })));
+      setDemo(d.data);
+      setZones(z.data);
+    }).catch(console.error).finally(() => setLoading(false));
+  };
+
+  useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const genderData = Object.entries(demo.gender || {}).map(([name, value]) => ({ name, value }));
+  const ageData    = Object.entries(demo.age_groups || {}).map(([name, value]) => ({ name, value }));
+
+  // Aggregate zone IN vs OUT for bar chart
+  const zoneMap = {};
+  zones.forEach(z => {
+    if (!zoneMap[z.zone_id]) zoneMap[z.zone_id] = { zone: z.zone_id, in: 0, out: 0 };
+    zoneMap[z.zone_id][z.direction] = z.total;
+  });
+  const zoneData = Object.values(zoneMap);
+
+  return (
+    <div style={s.page}>
+      <h2 style={s.heading}>Analytics Explorer</h2>
+
+      {/* Filter bar */}
+      <div className="card" style={s.filterBar}>
+        <label style={s.label}>
+          From
+          <input type="datetime-local" style={s.input} value={startDate} onChange={e => setStart(e.target.value)} />
+        </label>
+        <label style={s.label}>
+          To
+          <input type="datetime-local" style={s.input} value={endDate} onChange={e => setEnd(e.target.value)} />
+        </label>
+        <label style={s.label}>
+          Camera
+          <select style={s.select} value={streamId} onChange={e => setStreamId(e.target.value)}>
+            <option value="">All cameras</option>
+            {cameras.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+          </select>
+        </label>
+        <button style={s.btn} onClick={load} disabled={loading}>
+          {loading ? "Loading…" : "Apply"}
+        </button>
+      </div>
+
+      {/* Charts grid */}
+      <div style={s.grid}>
+
+        {/* Hourly traffic */}
+        <div className="card" style={s.chartCard}>
+          <div style={s.chartTitle}>Hourly Traffic</div>
+          <ResponsiveContainer width="100%" height={220}>
+            <BarChart data={hourly} margin={{ top: 4, right: 8, bottom: 40, left: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <XAxis dataKey="hour" tick={{ ...AXIS, angle: -35, textAnchor: "end" }} interval="preserveStartEnd" />
+              <YAxis tick={AXIS} />
+              <Tooltip {...TT} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="entries" name="IN"  fill={COLORS[1]} radius={[2,2,0,0]} />
+              <Bar dataKey="exits"   name="OUT" fill={COLORS[3]} radius={[2,2,0,0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Timeline */}
+        <div className="card" style={s.chartCard}>
+          <div style={s.chartTitle}>IN / OUT Timeline</div>
+          <ResponsiveContainer width="100%" height={220}>
+            <LineChart data={timeline} margin={{ top: 4, right: 8, bottom: 40, left: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+              <XAxis dataKey="ts" tick={{ ...AXIS, angle: -35, textAnchor: "end" }} interval="preserveStartEnd" />
+              <YAxis tick={AXIS} />
+              <Tooltip {...TT} />
+              <Legend wrapperStyle={{ fontSize: 11 }} />
+              <Line type="monotone" dataKey="in"  name="IN"  stroke={COLORS[1]} dot={false} strokeWidth={1.5} />
+              <Line type="monotone" dataKey="out" name="OUT" stroke={COLORS[3]} dot={false} strokeWidth={1.5} />
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Gender pie */}
+        <div className="card" style={s.chartCard}>
+          <div style={s.chartTitle}>Gender Split</div>
+          {genderData.length === 0
+            ? <div style={s.empty}>No demographic data</div>
+            : <ResponsiveContainer width="100%" height={220}>
+                <PieChart>
+                  <Pie data={genderData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={55} outerRadius={80} paddingAngle={3} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} labelLine={false}>
+                    {genderData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                  </Pie>
+                  <Tooltip {...TT} />
+                </PieChart>
+              </ResponsiveContainer>
+          }
+        </div>
+
+        {/* Age pie */}
+        <div className="card" style={s.chartCard}>
+          <div style={s.chartTitle}>Age Groups</div>
+          {ageData.length === 0
+            ? <div style={s.empty}>No demographic data</div>
+            : <ResponsiveContainer width="100%" height={220}>
+                <PieChart>
+                  <Pie data={ageData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={55} outerRadius={80} paddingAngle={3} label={({ name, percent }) => `${name} ${(percent * 100).toFixed(0)}%`} labelLine={false}>
+                    {ageData.map((_, i) => <Cell key={i} fill={COLORS[i % COLORS.length]} />)}
+                  </Pie>
+                  <Tooltip {...TT} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                </PieChart>
+              </ResponsiveContainer>
+          }
+        </div>
+
+        {/* Zone counts */}
+        <div className="card" style={{ ...s.chartCard, gridColumn: "1 / -1" }}>
+          <div style={s.chartTitle}>Zone Crossings</div>
+          {zoneData.length === 0
+            ? <div style={s.empty}>No zone data in this window</div>
+            : <ResponsiveContainer width="100%" height={200}>
+                <BarChart data={zoneData} margin={{ top: 4, right: 8, bottom: 8, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="zone" tick={AXIS} />
+                  <YAxis tick={AXIS} />
+                  <Tooltip {...TT} />
+                  <Legend wrapperStyle={{ fontSize: 11 }} />
+                  <Bar dataKey="in"  name="IN"  fill={COLORS[1]} radius={[2,2,0,0]} />
+                  <Bar dataKey="out" name="OUT" fill={COLORS[3]} radius={[2,2,0,0]} />
+                </BarChart>
+              </ResponsiveContainer>
+          }
+        </div>
+
+      </div>
+    </div>
+  );
+}
+
+const s = {
+  page:       { padding: 24, maxWidth: 1200, margin: "0 auto" },
+  heading:    { fontSize: 20, fontWeight: 700, marginBottom: 16, color: "var(--text-pri)" },
+  filterBar:  { display: "flex", alignItems: "flex-end", gap: 16, padding: 16, marginBottom: 20, flexWrap: "wrap" },
+  label:      { display: "flex", flexDirection: "column", gap: 4, fontSize: 11, fontWeight: 600, color: "var(--text-sec)", textTransform: "uppercase", letterSpacing: "0.06em" },
+  input:      { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 6, padding: "6px 8px", color: "var(--text-pri)", fontSize: 12 },
+  select:     { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 6, padding: "6px 8px", color: "var(--text-pri)", fontSize: 12 },
+  btn:        { background: "var(--accent)", color: "#fff", border: "none", borderRadius: 6, padding: "7px 18px", fontWeight: 600, fontSize: 13, cursor: "pointer", height: 32, alignSelf: "flex-end" },
+  grid:       { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 },
+  chartCard:  { padding: "14px 16px" },
+  chartTitle: { fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-sec)", marginBottom: 12 },
+  empty:      { color: "var(--text-muted)", fontSize: 12, padding: "40px 0", textAlign: "center" },
+};

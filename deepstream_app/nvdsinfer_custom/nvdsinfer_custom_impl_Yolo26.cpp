@@ -11,8 +11,9 @@
  * Coordinate convention
  * ─────────────────────
  *  Ultralytics exports pixel-space coordinates in the network input
- *  resolution (e.g. 1920 × 1088).  DeepStream's nvinfer strips the batch
- *  dimension before calling this function, so inferDims will be:
+ *  resolution (e.g. 640 × 640).  This parser returns pixel coords directly
+ *  (not normalised); DeepStream scales them to the muxer resolution.
+ *  inferDims after batch-dim strip:
  *    One-to-one   : numDims=2, d={300,  6}
  *    One-to-many  : numDims=2, d={nc+4, 8400}  — requires transpose
  *
@@ -34,8 +35,8 @@
  * Internal helpers
  * ────────────────────────────────────────────────────────────────────────────*/
 
-static inline float clamp01(float v) {
-    return v < 0.f ? 0.f : (v > 1.f ? 1.f : v);
+static inline float clampf(float v, float lo, float hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
 }
 
 /*
@@ -70,11 +71,11 @@ static bool parseOneToOne(
         if (conf < detectionParams.perClassThreshold[cls])
             continue;
 
-        /* Convert pixel coords → [0, 1] normalised for nvinfer */
-        const float left   = clamp01(x1 / netW);
-        const float top    = clamp01(y1 / netH);
-        const float right  = clamp01(x2 / netW);
-        const float bottom = clamp01(y2 / netH);
+        /* Pixel coords in network-input space — DS scales to frame resolution */
+        const float left   = clampf(x1,      0.f, netW);
+        const float top    = clampf(y1,      0.f, netH);
+        const float right  = clampf(x2,      0.f, netW);
+        const float bottom = clampf(y2,      0.f, netH);
 
         if (right <= left || bottom <= top)
             continue;
@@ -138,10 +139,10 @@ static bool parseOneToMany(
         if (bestConf < detectionParams.perClassThreshold[bestCls])
             continue;
 
-        const float left   = clamp01((cx - bw * 0.5f) / netW);
-        const float top    = clamp01((cy - bh * 0.5f) / netH);
-        const float right  = clamp01((cx + bw * 0.5f) / netW);
-        const float bottom = clamp01((cy + bh * 0.5f) / netH);
+        const float left   = clampf(cx - bw * 0.5f, 0.f, netW);
+        const float top    = clampf(cy - bh * 0.5f, 0.f, netH);
+        const float right  = clampf(cx + bw * 0.5f, 0.f, netW);
+        const float bottom = clampf(cy + bh * 0.5f, 0.f, netH);
 
         if (right <= left || bottom <= top)
             continue;
@@ -221,6 +222,88 @@ bool NvDsInferParseCustomYolo26(
     }
 
     return false;
+}
+
+/*
+ * NvDsInferParseCustomRTDETR
+ *
+ * Ultralytics RT-DETR export — output0 shape [batch, 300, 6]:
+ *   det[0..3] = cx, cy, w, h  (NORMALISED [0,1] centre-format — RT-DETR works
+ *               in normalised space; ultralytics multiplies by imgsz only in
+ *               its own predictor, so the raw ONNX output stays normalised)
+ *   det[4]    = confidence (sigmoid)
+ *   det[5]    = class id (float, cast to int)
+ */
+extern "C"
+bool NvDsInferParseCustomRTDETR(
+    std::vector<NvDsInferLayerInfo> const&     outputLayersInfo,
+    NvDsInferNetworkInfo            const&     networkInfo,
+    NvDsInferParseDetectionParams   const&     detectionParams,
+    std::vector<NvDsInferObjectDetectionInfo>& objectList)
+{
+    if (outputLayersInfo.empty())
+        return false;
+
+    const NvDsInferLayerInfo* outLayer = nullptr;
+    for (const auto& layer : outputLayersInfo) {
+        if (std::string(layer.layerName) == "output0") {
+            outLayer = &layer;
+            break;
+        }
+    }
+    if (!outLayer)
+        outLayer = &outputLayersInfo[0];
+
+    const auto&  dims = outLayer->inferDims;
+    const float* data = static_cast<const float*>(outLayer->buffer);
+    const float  netW = static_cast<float>(networkInfo.width);
+    const float  netH = static_cast<float>(networkInfo.height);
+
+    int numDetections = 0;
+    if (dims.numDims == 2 && dims.d[1] == 6)
+        numDetections = dims.d[0];
+    else if (dims.numDims == 3 && dims.d[2] == 6)
+        numDetections = dims.d[1];
+    else
+        return false;
+
+    const int numClasses =
+        static_cast<int>(detectionParams.perClassThreshold.size());
+
+    for (int i = 0; i < numDetections; ++i) {
+        const float* det = data + i * 6;
+
+        const float cx   = det[0] * netW;
+        const float cy   = det[1] * netH;
+        const float bw   = det[2] * netW;
+        const float bh   = det[3] * netH;
+        const float conf = det[4];
+        const int   cls  = static_cast<int>(det[5]);
+
+        if (cls < 0 || cls >= numClasses)
+            continue;
+        if (conf < detectionParams.perClassThreshold[cls])
+            continue;
+
+        const float left   = clampf(cx - bw * 0.5f, 0.f, netW);
+        const float top    = clampf(cy - bh * 0.5f, 0.f, netH);
+        const float right  = clampf(cx + bw * 0.5f, 0.f, netW);
+        const float bottom = clampf(cy + bh * 0.5f, 0.f, netH);
+
+        if (right <= left || bottom <= top)
+            continue;
+
+        NvDsInferObjectDetectionInfo obj;
+        obj.classId             = cls;
+        obj.detectionConfidence = conf;
+        obj.left                = left;
+        obj.top                 = top;
+        obj.width               = right  - left;
+        obj.height              = bottom - top;
+
+        objectList.push_back(obj);
+    }
+    return true;
 }
 
 /* CHECK_STATUS macro required by some DeepStream versions */

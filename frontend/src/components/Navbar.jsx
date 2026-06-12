@@ -1,9 +1,12 @@
 import { NavLink } from "react-router-dom";
 
 const LINKS = [
-  { to: "/",        label: "Live" },
-  { to: "/bi",      label: "Analytics" },
-  { to: "/safety",  label: "Safety" },
+  { to: "/",          label: "Live" },
+  { to: "/bi",        label: "BI" },
+  { to: "/analytics", label: "Analytics" },
+  { to: "/safety",    label: "Safety" },
+  { to: "/cameras",   label: "Cameras" },
+  { to: "/lines",     label: "Lines" },
 ];
 
 export default function Navbar({ wsStatus }) {

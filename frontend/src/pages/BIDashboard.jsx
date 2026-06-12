@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
 import {
   PieChart, Pie, Cell, Tooltip, Legend, ResponsiveContainer,
   BarChart, Bar, XAxis, YAxis, CartesianGrid,
   LineChart, Line,
   ScatterChart, Scatter, ZAxis,
-  RadarChart, Radar, PolarGrid, PolarAngleAxis, PolarRadiusAxis,
 } from "recharts";
 import {
+  fetchCameras,
   fetchDemographics,
   fetchHourlyTraffic,
   fetchTimeline,
@@ -39,9 +39,18 @@ function ChartCard({ title, children, style }) {
   );
 }
 
-// ── Gender pie ────────────────────────────────────────────────────────────────
+function EmptyChart({ label }) {
+  return (
+    <div style={{ height: 200, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-muted)", fontSize: 12, textAlign: "center" }}>
+      {label}
+    </div>
+  );
+}
+
 function GenderPie({ data }) {
   const entries = Object.entries(data).map(([name, value]) => ({ name, value }));
+  if (entries.length === 0)
+    return <EmptyChart label="No demographic data yet — requires the age/gender classifier (SGIE)" />;
   return (
     <ResponsiveContainer width="100%" height={200}>
       <PieChart>
@@ -55,9 +64,10 @@ function GenderPie({ data }) {
   );
 }
 
-// ── Age group pie ─────────────────────────────────────────────────────────────
 function AgePie({ data }) {
   const entries = Object.entries(data).map(([name, value]) => ({ name, value }));
+  if (entries.length === 0)
+    return <EmptyChart label="No demographic data yet — requires the age/gender classifier (SGIE)" />;
   return (
     <ResponsiveContainer width="100%" height={200}>
       <PieChart>
@@ -71,7 +81,6 @@ function AgePie({ data }) {
   );
 }
 
-// ── Stacked bar (hourly entries vs exits) ─────────────────────────────────────
 function HourlyBar({ data }) {
   const formatted = data.map((d) => ({
     ...d,
@@ -92,7 +101,6 @@ function HourlyBar({ data }) {
   );
 }
 
-// ── Dual-axis line (timeline) ─────────────────────────────────────────────────
 function TimelineLine({ data }) {
   const formatted = data.map((d) => ({
     ...d,
@@ -114,7 +122,6 @@ function TimelineLine({ data }) {
   );
 }
 
-// ── Dwell scatter ─────────────────────────────────────────────────────────────
 function DwellScatter({ data }) {
   const AGE_GROUPS = [...new Set(data.map((d) => d.age_group || "unknown"))];
   const byAge = AGE_GROUPS.map((ag) => ({
@@ -127,7 +134,7 @@ function DwellScatter({ data }) {
     <ResponsiveContainer width="100%" height={220}>
       <ScatterChart margin={{ top: 4, right: 8, left: -8, bottom: 0 }}>
         <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-        <XAxis dataKey="x" name="track" type="number" tick={AXIS_TICK} label={{ value: "track mod 200", fill: "#718096", fontSize: 10, position: "insideBottom", offset: -2 }} />
+        <XAxis dataKey="x" name="track" type="number" tick={AXIS_TICK} />
         <YAxis dataKey="y" name="dwell (s)" type="number" tick={AXIS_TICK} />
         <ZAxis range={[20, 20]} />
         <Tooltip {...DARK_TT} cursor={{ strokeDasharray: "3 3" }} />
@@ -140,92 +147,129 @@ function DwellScatter({ data }) {
   );
 }
 
-// ── Peak radar ────────────────────────────────────────────────────────────────
-function PeakRadar({ data }) {
-  const max = Math.max(...data.map((d) => d.crowd), 1);
-  const formatted = data.map((d) => ({
-    hour:    `${d.hour}:00`,
-    crowd:   +(d.crowd / max).toFixed(2),
-    weather: d.weather_score,
-    event:   d.event_score,
+function PeakHoursBar({ data }) {
+  // Fill all 24 hour slots so quiet hours are visible as gaps
+  const byHour = Object.fromEntries(data.map((d) => [d.hour, d.crowd]));
+  const formatted = Array.from({ length: 24 }, (_, h) => ({
+    hour: `${String(h).padStart(2, "0")}:00`,
+    crowd: byHour[h] || 0,
   }));
   return (
     <ResponsiveContainer width="100%" height={260}>
-      <RadarChart data={formatted} margin={{ top: 8, right: 24, left: 24, bottom: 8 }}>
-        <PolarGrid stroke="var(--border)" />
-        <PolarAngleAxis dataKey="hour" tick={{ fill: "#718096", fontSize: 11 }} />
-        <PolarRadiusAxis angle={30} tick={{ fill: "#718096", fontSize: 10 }} domain={[0, 1]} />
-        <Radar name="Crowd"   dataKey="crowd"   stroke="#4f8ef7" fill="#4f8ef7" fillOpacity={0.35} />
-        <Radar name="Weather" dataKey="weather" stroke="#d69e2e" fill="#d69e2e" fillOpacity={0.25} />
-        <Radar name="Event"   dataKey="event"   stroke="#38a169" fill="#38a169" fillOpacity={0.25} />
+      <BarChart data={formatted} margin={{ top: 4, right: 8, left: -8, bottom: 0 }}>
+        <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+        <XAxis dataKey="hour" tick={AXIS_TICK} interval={2} />
+        <YAxis tick={AXIS_TICK} />
         <Tooltip {...DARK_TT} />
-        <Legend wrapperStyle={{ fontSize: 12, color: "var(--text-sec)" }} />
-      </RadarChart>
+        <Bar dataKey="crowd" name="Unique people" fill="#4f8ef7" radius={[2, 2, 0, 0]} />
+      </BarChart>
     </ResponsiveContainer>
   );
 }
 
+// ── Camera selector pills ─────────────────────────────────────────────────────
+
+function CameraSelector({ cameras, selected, onChange }) {
+  return (
+    <div style={cs.bar}>
+      <span style={cs.label}>Camera</span>
+      {[{ id: "", name: "All" }, ...cameras].map(c => (
+        <button
+          key={c.id}
+          style={{ ...cs.pill, ...(selected === c.name ? cs.pillActive : {}) }}
+          onClick={() => onChange(c.name === "All" ? "" : c.name)}
+        >
+          {c.name}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const cs = {
+  bar:       { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", flexShrink: 0 },
+  label:     { fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginRight: 4 },
+  pill:      { background: "none", border: "1px solid var(--border)", borderRadius: 5, padding: "4px 12px", color: "var(--text-sec)", fontSize: 12, cursor: "pointer" },
+  pillActive:{ background: "var(--bg-card)", borderColor: "var(--accent)", color: "var(--text-pri)", fontWeight: 600 },
+};
+
 // ── Main page ─────────────────────────────────────────────────────────────────
+
 export default function BIDashboard() {
-  const [demo,    setDemo]    = useState({ gender: {}, age_groups: {} });
-  const [hourly,  setHourly]  = useState([]);
+  const [cameras, setCameras]   = useState([]);
+  const [selCam,  setSelCam]    = useState("");   // "" = all cameras
+  const [demo,    setDemo]      = useState({ gender: {}, age_groups: {} });
+  const [hourly,  setHourly]    = useState([]);
   const [timeline, setTimeline] = useState([]);
-  const [dwell,   setDwell]   = useState([]);
-  const [peaks,   setPeaks]   = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [dwell,   setDwell]     = useState([]);
+  const [peaks,   setPeaks]     = useState([]);
+  const [loading, setLoading]   = useState(true);
 
   useEffect(() => {
+    fetchCameras().then(r => setCameras(r.data)).catch(() => {});
+  }, []);
+
+  const loadData = useCallback((streamId) => {
+    setLoading(true);
+    const p = streamId ? { stream_id: streamId } : {};
     Promise.all([
-      fetchDemographics(),
-      fetchHourlyTraffic(24),
-      fetchTimeline(60),
-      fetchDwell(24, 300),
-      fetchPeaks(),
-    ]).then(([d, h, t, dw, p]) => {
+      fetchDemographics({ hours: 24, ...p }),
+      fetchHourlyTraffic({ hours: 24, ...p }),
+      fetchTimeline({ minutes: 60, ...p }),
+      fetchDwell({ hours: 24, limit: 300, ...p }),
+      fetchPeaks(p),
+    ]).then(([d, h, t, dw, pk]) => {
       setDemo(d.data);
       setHourly(h.data);
       setTimeline(t.data);
       setDwell(dw.data);
-      setPeaks(p.data);
+      setPeaks(pk.data);
     }).catch(console.error)
       .finally(() => setLoading(false));
   }, []);
 
-  if (loading) {
-    return <div style={{ padding: 32, color: "var(--text-sec)" }}>Loading analytics…</div>;
-  }
+  useEffect(() => { loadData(selCam); }, [selCam, loadData]);
 
   return (
     <div style={styles.page}>
-      {/* Row 1: demographics */}
-      <ChartCard title="Gender Distribution" style={{ gridArea: "gender" }}>
-        <GenderPie data={demo.gender} />
-      </ChartCard>
-      <ChartCard title="Age Groups" style={{ gridArea: "age" }}>
-        <AgePie data={demo.age_groups} />
-      </ChartCard>
+      <CameraSelector cameras={cameras} selected={selCam || "All"} onChange={setSelCam} />
 
-      {/* Row 2: traffic */}
-      <ChartCard title="Hourly Traffic — Entries vs Exits (24 h)" style={{ gridArea: "hourly" }}>
-        <HourlyBar data={hourly} />
-      </ChartCard>
-      <ChartCard title="Per-Minute IN / OUT (last 60 min)" style={{ gridArea: "timeline" }}>
-        <TimelineLine data={timeline} />
-      </ChartCard>
+      {loading && <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "4px 0" }}>Loading…</div>}
 
-      {/* Row 3: dwell + radar */}
-      <ChartCard title="Dwell Time Scatter by Age Group" style={{ gridArea: "dwell" }}>
-        <DwellScatter data={dwell} />
-      </ChartCard>
-      <ChartCard title="Peak Hour Radar (crowd · weather · event)" style={{ gridArea: "radar" }}>
-        <PeakRadar data={peaks} />
-      </ChartCard>
+      <div style={styles.grid}>
+        <ChartCard title="Gender Distribution" style={{ gridArea: "gender" }}>
+          <GenderPie data={demo.gender} />
+        </ChartCard>
+        <ChartCard title="Age Groups" style={{ gridArea: "age" }}>
+          <AgePie data={demo.age_groups} />
+        </ChartCard>
+        <ChartCard title="Hourly Traffic — Entries vs Exits (24 h)" style={{ gridArea: "hourly" }}>
+          <HourlyBar data={hourly} />
+        </ChartCard>
+        <ChartCard title="Per-Minute IN / OUT (last 60 min)" style={{ gridArea: "timeline" }}>
+          <TimelineLine data={timeline} />
+        </ChartCard>
+        <ChartCard title="Dwell Time Scatter by Age Group" style={{ gridArea: "dwell" }}>
+          <DwellScatter data={dwell} />
+        </ChartCard>
+        <ChartCard title="Peak Hours — unique people per hour (last 7 days)" style={{ gridArea: "radar" }}>
+          <PeakHoursBar data={peaks} />
+        </ChartCard>
+      </div>
     </div>
   );
 }
 
 const styles = {
   page: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 12,
+    padding: 16,
+    height: "calc(100vh - 52px)",
+    overflowY: "auto",
+  },
+  grid: {
     display: "grid",
     gridTemplateAreas: `
       "gender  age"
@@ -235,8 +279,5 @@ const styles = {
     `,
     gridTemplateColumns: "1fr 1fr",
     gap: 12,
-    padding: 16,
-    overflowY: "auto",
-    height: "calc(100vh - 52px)",
   },
 };

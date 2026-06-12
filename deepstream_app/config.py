@@ -61,7 +61,7 @@ class AppConfig:
     sweep_interval: int = 15  # run the eviction sweep every N frames
 
     # ── Encoder / RTSP egress ──────────────────────────────────────────────
-    enc_bitrate: int = 4_000_000
+    enc_bitrate: int = 6_000_000
 
     # ── Live RTSP ingest (nvurisrcbin) ─────────────────────────────────────
     # latency = jitterbuffer ms; reconnect_interval = seconds of silence before
@@ -73,6 +73,10 @@ class AppConfig:
 
     # ── Observability ──────────────────────────────────────────────────────
     stats_interval_s: float = 10.0
+
+    # ── Backend integration ────────────────────────────────────────────────
+    backend_url: str = "http://backend:8000"
+    lines_poll_interval_s: int = 5
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -94,4 +98,6 @@ class AppConfig:
             rtsp_reconnect_interval_s=_env_int("NM_RTSP_RECONNECT_INTERVAL_S", cls.rtsp_reconnect_interval_s),
             rtp_protocol=os.environ.get("NM_RTP_PROTOCOL", cls.rtp_protocol),
             stats_interval_s=_env_float("NM_STATS_INTERVAL_S", cls.stats_interval_s),
+            backend_url=os.environ.get("BACKEND_URL", cls.backend_url),
+            lines_poll_interval_s=_env_int("NM_LINES_POLL_INTERVAL_S", cls.lines_poll_interval_s),
         )

@@ -50,6 +50,35 @@ CREATE TABLE IF NOT EXISTS zone_counts (
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- Camera registry — source of truth for the edge pipeline
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS cameras (
+    id          BIGSERIAL    PRIMARY KEY,
+    name        VARCHAR(64)  UNIQUE NOT NULL,
+    uri         TEXT         NOT NULL,
+    type        VARCHAR(8)   NOT NULL DEFAULT 'rtsp',
+    enabled     BOOLEAN      NOT NULL DEFAULT TRUE,
+    sort_order  INTEGER      NOT NULL DEFAULT 0,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- Virtual in/out lines per camera (normalized [0,1] coords)
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS camera_lines (
+    id          BIGSERIAL    PRIMARY KEY,
+    camera_id   BIGINT       NOT NULL REFERENCES cameras(id) ON DELETE CASCADE,
+    line_id     VARCHAR(64)  NOT NULL,
+    x1          DOUBLE PRECISION NOT NULL,
+    y1          DOUBLE PRECISION NOT NULL,
+    x2          DOUBLE PRECISION NOT NULL,
+    y2          DOUBLE PRECISION NOT NULL,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    UNIQUE (camera_id, line_id)
+);
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- Indexes for the time-series and per-track query patterns
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE INDEX IF NOT EXISTS idx_tracking_time    ON tracking_events      (event_time  DESC);
@@ -57,3 +86,4 @@ CREATE INDEX IF NOT EXISTS idx_tracking_track   ON tracking_events      (stream_
 CREATE INDEX IF NOT EXISTS idx_demo_time        ON demographic_records  (event_time  DESC);
 CREATE INDEX IF NOT EXISTS idx_demo_track       ON demographic_records  (stream_id, track_id);
 CREATE INDEX IF NOT EXISTS idx_zone_time        ON zone_counts          (recorded_at DESC, stream_id, zone_id);
+CREATE INDEX IF NOT EXISTS idx_camera_lines_cam ON camera_lines         (camera_id);

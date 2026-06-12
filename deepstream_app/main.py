@@ -47,6 +47,7 @@ import logging
 import signal
 import sys
 import time
+import urllib.request
 from pathlib import Path
 from typing import Dict, List
 
@@ -64,6 +65,7 @@ from analytics import (  # noqa: E402
     LineCrossingTracker,
     StatsCollector,
     TrackRegistry,
+    VirtualLine,
     load_lines,
 )
 from config import AppConfig  # noqa: E402
@@ -77,7 +79,10 @@ log = logging.getLogger("ds-main")
 
 # ── Paths (relative to this file → /app inside the container) ────────────────
 APP_DIR = Path(__file__).resolve().parent
-PGIE_CONFIG = str(APP_DIR / "config_infer_primary.txt")
+PGIE_CONFIGS = {
+    "yolo26": str(APP_DIR / "config_infer_primary.txt"),
+    "rtdetr": str(APP_DIR / "config_infer_rtdetr.txt"),
+}
 SGIE_CONFIG = str(APP_DIR / "sgie_config.txt")
 TRACKER_TEMPLATE = str(APP_DIR / "tracker_configs" / "config_tracker_{tracker}.yml")
 LINES_CONFIG = str(APP_DIR / "config_lines.json")
@@ -157,6 +162,75 @@ class MQTTPublisher:
 
 
 # =============================================================================
+# OSD overlay — draw counting lines + IN/OUT tallies into the video itself
+# =============================================================================
+
+def _draw_lines_overlay(
+    batch_meta,
+    frame_meta,
+    lines: List[VirtualLine],
+    counts: Dict[str, Dict[str, int]],
+    muxer_w: int,
+    muxer_h: int,
+) -> None:
+    """Attach display meta so nvdsosd burns the lines into the egress video.
+
+    Per line: the segment itself, a short normal tick at the midpoint showing
+    the IN direction, and a text label "<id>  IN n | OUT n".
+    """
+    if not lines:
+        return
+
+    display_meta = None
+    used_lines = used_texts = 0
+
+    for vline in lines:
+        # A display meta holds max 16 line/text params; each counting line
+        # needs 2 line params + 1 text, so start a fresh meta when near full.
+        if display_meta is None or used_lines > 13 or used_texts > 14:
+            display_meta = pyds.nvds_acquire_display_meta_from_pool(batch_meta)
+            display_meta.num_lines = 0
+            display_meta.num_labels = 0
+            pyds.nvds_add_display_meta_to_frame(frame_meta, display_meta)
+            used_lines = used_texts = 0
+
+        x1, y1 = vline.p1[0] * muxer_w, vline.p1[1] * muxer_h
+        x2, y2 = vline.p2[0] * muxer_w, vline.p2[1] * muxer_h
+
+        seg = display_meta.line_params[used_lines]
+        seg.x1, seg.y1, seg.x2, seg.y2 = int(x1), int(y1), int(x2), int(y2)
+        seg.line_width = 3
+        seg.line_color.set(0.31, 0.56, 0.97, 1.0)   # #4f8ef7
+        used_lines += 1
+
+        # Normal (-dy, dx) points to the IN side (positive cross-product side).
+        dx, dy = x2 - x1, y2 - y1
+        length = max((dx * dx + dy * dy) ** 0.5, 1e-6)
+        nx, ny = -dy / length, dx / length
+        mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+        tick = display_meta.line_params[used_lines]
+        tick.x1, tick.y1 = int(mx), int(my)
+        tick.x2, tick.y2 = int(mx + nx * 40), int(my + ny * 40)
+        tick.line_width = 3
+        tick.line_color.set(0.22, 0.63, 0.41, 1.0)  # green — IN direction
+        used_lines += 1
+        display_meta.num_lines = used_lines
+
+        c = counts.get(vline.line_id, {"in": 0, "out": 0})
+        label = display_meta.text_params[used_texts]
+        label.display_text = f"{vline.line_id}  IN {c['in']} | OUT {c['out']}"
+        label.x_offset = max(0, min(int(mx) + 8, muxer_w - 280))
+        label.y_offset = max(0, min(int(my) - 34, muxer_h - 30))
+        label.font_params.font_name = "Sans"
+        label.font_params.font_size = 14
+        label.font_params.font_color.set(1.0, 1.0, 1.0, 1.0)
+        label.set_bg_clr = 1
+        label.text_bg_clr.set(0.0, 0.0, 0.0, 0.55)
+        used_texts += 1
+        display_meta.num_labels = used_texts
+
+
+# =============================================================================
 # GStreamer pad probe — reads batched metadata, drives analytics
 # =============================================================================
 
@@ -167,8 +241,14 @@ def make_analytics_probe(
     crossing: LineCrossingTracker,
     registry: TrackRegistry,
     stats: StatsCollector,
+    stream_names: List[str] | None = None,
 ):
     """Factory → BUFFER pad-probe callback attached to the batched buffer."""
+
+    _names: List[str] = list(stream_names or [])
+
+    def _name(src_id: int) -> str:
+        return _names[src_id] if src_id < len(_names) else f"src_{src_id}"
 
     state = {"batch_idx": 0}
 
@@ -200,8 +280,12 @@ def make_analytics_probe(
 
             n_frames += 1
             src_id = frame_meta.source_id
-            frame_w = frame_meta.source_frame_width or cfg.muxer_w
-            frame_h = frame_meta.source_frame_height or cfg.muxer_h
+            # rect_params live in the MUXER output space (nvstreammux scales
+            # every source to muxer_w×muxer_h) — normalising by the original
+            # source resolution would misalign the lines for any camera whose
+            # native resolution differs from the muxer.
+            frame_w = cfg.muxer_w
+            frame_h = cfg.muxer_h
 
             l_obj = frame_meta.obj_meta_list
             while l_obj is not None:
@@ -226,7 +310,7 @@ def make_analytics_probe(
 
                 if publish_heatmap:
                     analytics_batch.append({
-                        "sensor_id": f"src_{src_id}",
+                        "sensor_id": _name(src_id),
                         "object_id": int(track_id),
                         "bbox": {
                             "topleftx": float(rect.left),
@@ -241,6 +325,13 @@ def make_analytics_probe(
                 except StopIteration:
                     break
 
+            # Burn counting lines + IN/OUT tallies into the egress video
+            _draw_lines_overlay(
+                batch_meta, frame_meta,
+                crossing.lines_for(src_id), crossing.counts_for(src_id),
+                cfg.muxer_w, cfg.muxer_h,
+            )
+
             try:
                 l_frame = l_frame.next
             except StopIteration:
@@ -254,10 +345,11 @@ def make_analytics_probe(
 
         # ── Publish crossing events (QoS 1 — no loss) ──────────────────────
         for evt in crossing_events:
+            evt["stream_name"] = _name(evt["source_id"])
             mqtt_pub.publish(f"{cfg.topic_prefix}/events/{evt['direction']}", evt, qos=1)
             log.info(
-                "crossing | line=%-16s dir=%-3s track=%d src=%d",
-                evt["line_id"], evt["direction"], evt["track_id"], evt["source_id"],
+                "crossing | line=%-16s dir=%-3s track=%d src=%s",
+                evt["line_id"], evt["direction"], evt["track_id"], evt["stream_name"],
             )
 
         # ── Publish heatmap snapshot, then RESET the window (Phase 1.1) ─────
@@ -432,13 +524,23 @@ def _build_egress_branch(
     conv_enc = _elem(pipeline, "nvvideoconvert", f"conv-enc-{index}")
     encoder = _elem(pipeline, "nvv4l2h264enc", f"h264-enc-{index}")
     encoder.set_property("bitrate", cfg.enc_bitrate)
+    encoder.set_property("iframeinterval", 30)    # keyframe every ~1 s at 30 fps
+    # idrinterval=30 forces a real IDR with every keyframe: HLS/WebRTC clients
+    # joining mid-stream decode immediately instead of showing grey corruption
+    # until the next IDR arrives.  (SPS/PPS repetition is handled by
+    # rtph264pay config-interval=-1 — dGPU nvv4l2h264enc has no insert-sps-pps.)
+    encoder.set_property("idrinterval", 30)
+    encoder.set_property("maxbitrate", cfg.enc_bitrate * 2)
+    # tuning-info-id=3: low-latency preset (dGPU)
+    encoder.set_property("tuning-info-id", 3)
     rtppay = _elem(pipeline, "rtph264pay", f"rtp-pay-{index}")
-    rtppay.set_property("config-interval", 1)
+    rtppay.set_property("config-interval", -1)    # SPS/PPS with every keyframe
     rtppay.set_property("pt", 96)
+    rtppay.set_property("mtu", 1400)
 
-    # Use udpsink (fire-and-forget, never blocks) instead of rtspclientsink.
-    # GstRtspServer reads from the UDP port and serves RTSP to MediaMTX.
-    # This avoids the 60s RTSP client session timeout during TRT warmup.
+    # sync=False: fire-and-forget — don't stall on the pipeline clock.
+    # The pipeline clock (live-source=1) can drift when RTSP cams reconnect;
+    # a sync=True sink blocks until the clock catches up, causing visible freezes.
     rtp_port = 5000 + index
     udpsink = _elem(pipeline, "udpsink", f"udp-sink-{index}")
     udpsink.set_property("host", "127.0.0.1")
@@ -467,7 +569,8 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
     mux.set_property("width", cfg.muxer_w)
     mux.set_property("height", cfg.muxer_h)
     mux.set_property("batch-size", n)
-    mux.set_property("batched-push-timeout", 4_000_000)
+    # 50 ms: prevents 4-second freezes when RTSP cams reconnect (was 4 000 000)
+    mux.set_property("batched-push-timeout", 50_000)
     mux.set_property("live-source", int(live))
     mux.set_property("nvbuf-memory-type", 0)
 
@@ -476,7 +579,9 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
 
     # ── Inference + tracking (batched) ─────────────────────────────────────
     pgie = _elem(p, "nvinfer", "pgie")
-    pgie.set_property("config-file-path", PGIE_CONFIG)
+    pgie_config = PGIE_CONFIGS[args.model]
+    log.info("PGIE    : %s (%s)", args.model, pgie_config)
+    pgie.set_property("config-file-path", pgie_config)
     pgie.set_property("batch-size", n)   # NOTE: engine must support max batch ≥ n
     tracker = _elem(p, "nvtracker", "tracker")
     tracker.set_property("ll-lib-file", TRACKER_LIB)
@@ -529,10 +634,12 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
         rtsp_server = _build_rtsp_server()
         for i, name in enumerate(stream_names):
             rtp_port = 5000 + i
+            # buffer-size=4MB: at ~6 Mbps × 4 cams the default 208 kB kernel UDP
+            # buffer overflows during I-frames → dropped RTP packets → smearing.
             launch = (
-                f"( udpsrc address=127.0.0.1 port={rtp_port}"
+                f"( udpsrc address=127.0.0.1 port={rtp_port} buffer-size=4194304"
                 f' caps="application/x-rtp,media=video,encoding-name=H264,clock-rate=90000"'
-                f" ! rtph264depay ! h264parse ! rtph264pay name=pay0 pt=96 )"
+                f" ! rtph264depay ! h264parse config-interval=-1 ! rtph264pay name=pay0 pt=96 )"
             )
             _add_rtsp_mount(rtsp_server, name, launch)
         log.info(
@@ -589,20 +696,53 @@ def _build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument(
-        "--source", required=True, action="append", metavar="URI",
-        help="Video source URI. Repeat for multiple cameras. "
-             "Examples: file:///data/videos/walking.mp4  rtsp://host:554/stream",
+        "--from-backend", action="store_true",
+        help="Load camera list + URIs from backend API (BACKEND_URL env). "
+             "Mutually exclusive with --source.",
+    )
+    ap.add_argument(
+        "--source", action="append", metavar="URI",
+        help="Video source URI. Repeat for multiple cameras. Required when not using --from-backend.",
     )
     ap.add_argument(
         "--stream-name", action="append", metavar="NAME",
         help="RTSP egress path per source (default cam0, cam1, …). Repeat to match --source.",
     )
     ap.add_argument("--tracker", choices=["bytetrack", "nvdcf"], default="bytetrack")
+    ap.add_argument("--model", choices=sorted(PGIE_CONFIGS), default="yolo26",
+                    help="Primary detector: finetuned YOLO26m or RT-DETR-L")
     ap.add_argument("--no-rtsp", action="store_true",
                     help="Replace RTSP egress with fakesink (benchmarking)")
     ap.add_argument("--lines", default=LINES_CONFIG, metavar="PATH",
                     help="JSON file defining virtual lines for crossing detection")
     return ap
+
+
+def _build_lines_by_source(cameras_data: list, stream_names: List[str]) -> Dict[int, list]:
+    """Build {source_index → [VirtualLine]} from /cameras/active payload."""
+    result: Dict[int, list] = {}
+    for i, name in enumerate(stream_names):
+        cam = next((c for c in cameras_data if c["name"] == name), None)
+        if cam:
+            result[i] = [
+                VirtualLine(l["line_id"], l["x1"], l["y1"], l["x2"], l["y2"])
+                for l in cam.get("lines", [])
+            ]
+    return result
+
+
+def _fetch_cameras_from_backend(backend_url: str) -> list:
+    """Fetch enabled cameras from backend /api/cameras/active.
+
+    Raises on failure — callers decide whether that is fatal (startup) or
+    recoverable (the hot-reload poll, which must survive backend restarts;
+    sys.exit inside a GLib callback segfaults the process).
+    """
+    url = f"{backend_url.rstrip('/')}/api/cameras/active"
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        cameras = json.loads(resp.read())
+    log.debug("Loaded %d camera(s) from backend", len(cameras))
+    return cameras
 
 
 def main() -> None:
@@ -612,16 +752,38 @@ def main() -> None:
     Gst.init(None)
     log.info("GStreamer initialised (%s)", Gst.version_string())
 
-    lines = load_lines(args.lines)
+    # ── Resolve sources: --from-backend or explicit --source args ─────────
+    if args.from_backend:
+        try:
+            cameras_data = _fetch_cameras_from_backend(cfg.backend_url)
+        except Exception as exc:  # noqa: BLE001
+            log.error("Failed to fetch cameras from backend: %s", exc)
+            sys.exit(1)
+        log.info("Loaded %d camera(s) from backend", len(cameras_data))
+        if not cameras_data:
+            log.error("Backend returned no active cameras — add cameras via the UI first")
+            sys.exit(1)
+        args.source = [c["uri"] for c in cameras_data]
+        args.stream_name = [c["name"] for c in cameras_data]
+    elif not args.source:
+        log.error("Either --from-backend or at least one --source is required")
+        sys.exit(1)
+
+    stream_names = _resolve_stream_names(getattr(args, "stream_name", None), len(args.source))
     heatmap = HeatmapAccumulator(cfg.heatmap_rows, cfg.heatmap_cols)
-    crossing = LineCrossingTracker(lines, max_state=cfg.max_track_state)
+    if args.from_backend:
+        initial_map = _build_lines_by_source(cameras_data, stream_names)
+        crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map)
+    else:
+        lines = load_lines(args.lines)
+        crossing = LineCrossingTracker(lines, max_state=cfg.max_track_state)
     registry = TrackRegistry(grace_frames=cfg.evict_grace_frames)
     stats = StatsCollector(interval_s=cfg.stats_interval_s)
 
     mqtt_pub = MQTTPublisher(cfg.mqtt_host, cfg.mqtt_port)
     mqtt_pub.connect()
 
-    probe_fn = make_analytics_probe(cfg, mqtt_pub, heatmap, crossing, registry, stats)
+    probe_fn = make_analytics_probe(cfg, mqtt_pub, heatmap, crossing, registry, stats, stream_names)
 
     try:
         pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn)
@@ -658,6 +820,27 @@ def main() -> None:
         log.info("Async state change completed in %.2fs (result=%s)", time.time() - t_wait0, ret2)
 
     log.info("Pipeline PLAYING | sources=%d tracker=%s", len(args.source), args.tracker)
+
+    # ── Hot-reload: poll /cameras/active for line changes every N seconds ───
+    if args.from_backend:
+        _last_lines_hash: dict = {"h": None}
+
+        def _poll_lines() -> bool:
+            try:
+                cameras_data = _fetch_cameras_from_backend(cfg.backend_url)
+                new_map = _build_lines_by_source(cameras_data, stream_names)
+                h = str({k: [(l.line_id, l.p1, l.p2) for l in v] for k, v in new_map.items()})
+                if h != _last_lines_hash["h"]:
+                    crossing.set_lines(new_map)
+                    _last_lines_hash["h"] = h
+                    log.info("Lines hot-reloaded: %s", {k: [l.line_id for l in v] for k, v in new_map.items()})
+            except Exception as exc:
+                log.warning("Lines poll failed: %s", exc)
+            return True  # keep GLib timer running
+
+        GLib.timeout_add_seconds(cfg.lines_poll_interval_s, _poll_lines)
+        log.info("Line hot-reload polling every %ds", cfg.lines_poll_interval_s)
+
     try:
         loop.run()
     finally:

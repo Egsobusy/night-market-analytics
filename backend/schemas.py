@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Any, List, Optional
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 
 # ── Inbound (MQTT-parsed, written to DB) ─────────────────────────────────────
@@ -66,3 +66,58 @@ class DwellPoint(BaseModel):
 class WSMessage(BaseModel):
     type:    str   # "analytics" | "crossing" | "heatmap"
     data:    Any
+
+
+# ── Camera management ─────────────────────────────────────────────────────────
+
+class CameraLineOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id:      int
+    line_id: str
+    x1:      float
+    y1:      float
+    x2:      float
+    y2:      float
+
+
+class CameraLineIn(BaseModel):
+    line_id: str
+    x1:      float
+    y1:      float
+    x2:      float
+    y2:      float
+
+    @field_validator("x1", "y1", "x2", "y2")
+    @classmethod
+    def _coord_range(cls, v: float) -> float:
+        if not (0.0 <= v <= 1.0):
+            raise ValueError("coordinates must be in [0, 1]")
+        return v
+
+
+class CameraCreate(BaseModel):
+    name:       str
+    uri:        str
+    enabled:    bool = True
+    sort_order: int  = 0
+
+
+class CameraUpdate(BaseModel):
+    name:       Optional[str]  = None
+    uri:        Optional[str]  = None
+    enabled:    Optional[bool] = None
+    sort_order: Optional[int]  = None
+
+
+class CameraOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id:         int
+    name:       str
+    uri:        str
+    type:       str
+    enabled:    bool
+    sort_order: int
+    created_at: datetime
+    lines:      List[CameraLineOut] = []
