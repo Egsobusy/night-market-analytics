@@ -5,10 +5,14 @@ Night Market Analytics — DeepStream pipeline (multi-camera, batched)
 One GStreamer process batches N camera sources through a single GPU context:
 
     uridecodebin × N ─► nvstreammux(batch=N) ─► nvinfer(PGIE)
-        ─► nvtracker ─► nvinfer(SGIE) ─► [analytics pad-probe]
-        ─┬─► nvmsgconv ─► nvmsgbroker (MQTT, per-object metadata)
-         └─► nvstreamdemux ─► per-source: nvvideoconvert ─► nvdsosd
-                              ─► nvv4l2h264enc ─► rtspclientsink (MediaMTX)
+        ─► nvtracker ─► [nvinfer(SGIE)] ─► [analytics pad-probe]
+        ─► nvstreamdemux ─► per-source: nvvideoconvert ─► nvdsosd
+                            ─► nvv4l2h264enc ─► udpsink (→ GstRtspServer → MediaMTX)
+
+Analytics payloads (night-market/analytics) are published directly from the
+probe via paho, one message per detected object every heatmap_interval batches.
+This bypasses nvmsgbroker, which loses NvDsBatchMeta on tee branches due to
+GstBaseTransform's buffer COW copy not preserving GstMeta.
 
 Why batched (vs one process per camera)
 ---------------------------------------
@@ -37,6 +41,7 @@ Usage
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import logging
 import signal
@@ -49,7 +54,8 @@ import paho.mqtt.client as mqtt
 
 import gi
 gi.require_version("Gst", "1.0")
-from gi.repository import GLib, Gst  # noqa: E402
+gi.require_version("GstRtspServer", "1.0")
+from gi.repository import GLib, Gst, GstRtspServer  # noqa: E402
 
 import pyds  # noqa: E402
 
@@ -75,12 +81,10 @@ PGIE_CONFIG = str(APP_DIR / "config_infer_primary.txt")
 SGIE_CONFIG = str(APP_DIR / "sgie_config.txt")
 TRACKER_TEMPLATE = str(APP_DIR / "tracker_configs" / "config_tracker_{tracker}.yml")
 LINES_CONFIG = str(APP_DIR / "config_lines.json")
-MSGCONV_CONFIG = str(APP_DIR / "msgconv_config.txt")
-
 DS_LIB = "/opt/nvidia/deepstream/deepstream/lib"
 TRACKER_LIB = f"{DS_LIB}/libnvds_nvmultiobjecttracker.so"
-MQTT_PROTO_LIB = f"{DS_LIB}/libnvds_mqtt_proto.so"
 SGIE_ENGINE = "/app/models/sgie/model.engine"
+RTSP_SERVER_PORT = "8556"  # DeepStream-internal RTSP server; MediaMTX pulls from here
 
 
 # =============================================================================
@@ -100,13 +104,35 @@ class MQTTPublisher:
 
     def connect(self) -> None:
         try:
-            self._client.connect_async(self._host, self._port, keepalive=60)
-            self._client.loop_start()
+            self._client.connect(self._host, self._port, keepalive=60)
         except Exception as exc:  # noqa: BLE001
             log.warning("MQTT connect failed (%s) — will retry automatically", exc)
+            return
+        # paho 1.6.x loop_start() / loop_forever() both trigger a reconnect
+        # storm (a new CONNECT every second while already connected). Drive the
+        # paho network loop from GLib's main loop via a 100 ms timeout instead —
+        # single-threaded, no auto-reconnect race.
+        GLib.timeout_add(100, self._loop_tick)
+
+    def _loop_tick(self) -> bool:
+        rc = self._client.loop(timeout=0)
+        if rc not in (0, mqtt.MQTT_ERR_AGAIN if hasattr(mqtt, "MQTT_ERR_AGAIN") else -1):
+            self._ready = False
+            log.warning("MQTT loop error (rc=%d) — reconnecting in 5s", rc)
+            GLib.timeout_add(5000, self._reconnect_tick)
+            return False  # stop this tick
+        return True  # SOURCE_CONTINUE
+
+    def _reconnect_tick(self) -> bool:
+        try:
+            self._client.reconnect()
+            GLib.timeout_add(100, self._loop_tick)
+            return False  # SOURCE_REMOVE — reconnect tick done
+        except Exception as exc:  # noqa: BLE001
+            log.warning("MQTT reconnect failed (%s) — retrying in 5s", exc)
+            return True  # retry in 5s
 
     def disconnect(self) -> None:
-        self._client.loop_stop()
         self._client.disconnect()
 
     def _on_connect(self, client, userdata, flags, rc: int) -> None:
@@ -161,6 +187,7 @@ def make_analytics_probe(
         run_sweep = (batch_idx % cfg.sweep_interval == 0)
 
         crossing_events: List[Dict] = []
+        analytics_batch: List[Dict] = []
         n_frames = 0
         n_objects = 0
 
@@ -196,6 +223,18 @@ def make_analytics_probe(
                     crossing.update(src_id, track_id, norm_x, norm_y, batch_idx)
                 )
                 registry.mark_seen(src_id, track_id, batch_idx)
+
+                if publish_heatmap:
+                    analytics_batch.append({
+                        "sensor_id": f"src_{src_id}",
+                        "object_id": int(track_id),
+                        "bbox": {
+                            "topleftx": float(rect.left),
+                            "toplefty": float(rect.top),
+                            "bottomrightx": float(rect.left + rect.width),
+                            "bottomrighty": float(rect.top + rect.height),
+                        },
+                    })
 
                 try:
                     l_obj = l_obj.next
@@ -236,6 +275,24 @@ def make_analytics_probe(
             )
             heatmap.reset()
 
+        # ── Publish per-object analytics payloads (direct, bypasses nvmsgbroker) ─
+        if analytics_batch:
+            ts = (datetime.datetime.utcnow()
+                  .strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
+            for item in analytics_batch:
+                mqtt_pub.publish(
+                    f"{cfg.topic_prefix}/analytics",
+                    {
+                        "@timestamp": ts,
+                        "sensor": {"id": item["sensor_id"]},
+                        "object": {
+                            "id": item["object_id"],
+                            "bbox": item["bbox"],
+                        },
+                    },
+                    qos=0,
+                )
+
         # ── Periodic throughput stats (for the evaluation chapter) ─────────
         stats.record(frames=n_frames, objects=n_objects, crossings=len(crossing_events))
         snap = stats.maybe_emit()
@@ -250,6 +307,33 @@ def make_analytics_probe(
         return Gst.PadProbeReturn.OK
 
     return _probe
+
+
+# =============================================================================
+# GstRtspServer — DeepStream serves the stream; MediaMTX pulls from it.
+# This avoids rtspclientsink's RTSP client-session timeout during TRT warmup.
+# =============================================================================
+
+def _build_rtsp_server() -> GstRtspServer.RTSPServer:
+    """Create and attach a GstRtspServer that serves on RTSP_SERVER_PORT."""
+    server = GstRtspServer.RTSPServer.new()
+    server.set_service(RTSP_SERVER_PORT)
+    server.attach(None)   # attach to the default GLib main context
+    return server
+
+
+def _add_rtsp_mount(
+    server: GstRtspServer.RTSPServer,
+    stream_name: str,
+    launch: str,
+) -> None:
+    """Mount a GStreamer pipeline string at /<stream_name> on the server."""
+    factory = GstRtspServer.RTSPMediaFactory.new()
+    factory.set_launch(launch)
+    factory.set_shared(True)   # all clients get the same live stream
+    mounts = server.get_mount_points()
+    mounts.add_factory(f"/{stream_name}", factory)
+    log.info("RTSP server mount: rtsp://0.0.0.0:%s/%s", RTSP_SERVER_PORT, stream_name)
 
 
 # =============================================================================
@@ -277,12 +361,14 @@ def _build_source_bin(
     pipeline: Gst.Pipeline, cfg: AppConfig, index: int, uri: str, mux: Gst.Element
 ) -> Gst.Element:
     """Wire one source (file:// or rtsp://) into mux.sink_<index> via nvurisrcbin."""
-    sink_pad = mux.get_request_pad(f"sink_{index}")
+    sink_pad = mux.request_pad_simple(f"sink_{index}")
     if sink_pad is None:
         raise RuntimeError(f"Failed to request nvstreammux pad sink_{index}")
 
     src = _elem(pipeline, "nvurisrcbin", f"src-{index}")
     src.set_property("uri", uri)
+    if not uri.startswith("rtsp"):
+        src.set_property("file-loop", True)
 
     if uri.startswith("rtsp"):
         src.set_property("rtsp-reconnect-interval", cfg.rtsp_reconnect_interval_s)
@@ -336,22 +422,32 @@ def _build_egress_branch(
         raise RuntimeError(f"demux.src_{index} → q-out-{index} link failed")
     _link(q, conv, osd)
 
+    # Leaky queue between OSD and encoder — isolates the RTSP egress chain from
+    # the analytics path so backpressure from the encoder can't stall the probe.
+    q_enc = _elem(pipeline, "queue", f"q-enc-{index}")
+    q_enc.set_property("max-size-buffers", 5)
+    q_enc.set_property("leaky", 2)
+    _link(osd, q_enc)
+
     conv_enc = _elem(pipeline, "nvvideoconvert", f"conv-enc-{index}")
     encoder = _elem(pipeline, "nvv4l2h264enc", f"h264-enc-{index}")
     encoder.set_property("bitrate", cfg.enc_bitrate)
-    encoder.set_property("preset-level", 1)
-    encoder.set_property("insert-sps-pps", 1)
     rtppay = _elem(pipeline, "rtph264pay", f"rtp-pay-{index}")
     rtppay.set_property("config-interval", 1)
     rtppay.set_property("pt", 96)
-    rtspsink = _elem(pipeline, "rtspclientsink", f"rtsp-sink-{index}")
-    rtspsink.set_property("location", f"rtsp://{cfg.mediamtx_host}:8554/{stream_name}")
-    rtspsink.set_property("protocols", 4)   # TCP
-    rtspsink.set_property("latency", 0)
-    _link(osd, conv_enc, encoder, rtppay, rtspsink)
+
+    # Use udpsink (fire-and-forget, never blocks) instead of rtspclientsink.
+    # GstRtspServer reads from the UDP port and serves RTSP to MediaMTX.
+    # This avoids the 60s RTSP client session timeout during TRT warmup.
+    rtp_port = 5000 + index
+    udpsink = _elem(pipeline, "udpsink", f"udp-sink-{index}")
+    udpsink.set_property("host", "127.0.0.1")
+    udpsink.set_property("port", rtp_port)
+    udpsink.set_property("sync", False)
+    _link(q_enc, conv_enc, encoder, rtppay, udpsink)
 
 
-def build_pipeline(args, cfg: AppConfig, probe_fn) -> Gst.Pipeline:
+def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
     sources: List[str] = args.source
     n = len(sources)
     stream_names = _resolve_stream_names(args.stream_name, n)
@@ -360,7 +456,7 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> Gst.Pipeline:
 
     log.info("Sources : %d", n)
     for i, (s, name) in enumerate(zip(sources, stream_names)):
-        egress = "disabled" if args.no_rtsp else f"rtsp://{cfg.mediamtx_host}:8554/{name}"
+        egress = "disabled" if args.no_rtsp else f"rtsp://0.0.0.0:{RTSP_SERVER_PORT}/{name} → {cfg.mediamtx_host}:8554/{name}"
         log.info("  [%d] %s → %s", i, s, egress)
     log.info("Tracker : %s", tracker_cfg)
 
@@ -389,16 +485,15 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> Gst.Pipeline:
     tracker.set_property("tracker-height", 384)
     tracker.set_property("gpu-id", 0)
     q_analytics = _elem(p, "queue", "q-analytics")
-    tee = _elem(p, "tee", "batch-tee")
 
     if Path(SGIE_ENGINE).exists():
         sgie = _elem(p, "nvinfer", "sgie")
         sgie.set_property("config-file-path", SGIE_CONFIG)
-        _link(mux, pgie, tracker, sgie, q_analytics, tee)
+        _link(mux, pgie, tracker, sgie, q_analytics)
         log.info("SGIE enabled — age/gender classifier active")
     else:
         log.warning("SGIE engine not found at %s — skipping secondary classifier", SGIE_ENGINE)
-        _link(mux, pgie, tracker, q_analytics, tee)
+        _link(mux, pgie, tracker, q_analytics)
 
     # ── Attach analytics probe to the batched buffer ───────────────────────
     src_pad = q_analytics.get_static_pad("src")
@@ -407,27 +502,8 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> Gst.Pipeline:
     src_pad.add_probe(Gst.PadProbeType.BUFFER, probe_fn, 0)
     log.info("Analytics probe attached → q-analytics:src (batched)")
 
-    # ── Branch B: nvmsgconv → nvmsgbroker (one for all sources) ────────────
-    q_msg = _elem(p, "queue", "q-msg")
-    q_msg.set_property("max-size-buffers", 200)
-    q_msg.set_property("max-size-time", 0)
-    q_msg.set_property("max-size-bytes", 0)
-    q_msg.set_property("leaky", 2)   # downstream: drop oldest when full so tee never blocks
-    msgconv = _elem(p, "nvmsgconv", "msgconv")
-    msgconv.set_property("config", MSGCONV_CONFIG)
-    msgconv.set_property("payload-type", 0)   # PAYLOAD_DEEPSTREAM_MINIMAL
-    msgbroker = _elem(p, "nvmsgbroker", "msgbroker")
-    msgbroker.set_property("proto-lib", MQTT_PROTO_LIB)
-    msgbroker.set_property("conn-str", f"{cfg.mqtt_host};{cfg.mqtt_port}")
-    msgbroker.set_property("topic", f"{cfg.topic_prefix}/analytics")
-    msgbroker.set_property("sync", False)
-    msgbroker.set_property("async", False)   # don't block PAUSED→PLAYING; nvinfer async needs PLAYING first
-
-    if tee.get_request_pad("src_%u").link(q_msg.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
-        raise RuntimeError("tee → q-msg link failed")
-    _link(q_msg, msgconv, msgbroker)
-
-    # ── Branch main: demux → per-source OSD + egress ───────────────────────
+    # ── Egress: drain (--no-rtsp) or demux → per-source OSD + RTSP ─────────
+    rtsp_server = None
     if args.no_rtsp:
         sink_drain = _elem(p, "fakesink", "sink-drain")
         sink_drain.set_property("sync", False)
@@ -435,15 +511,11 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> Gst.Pipeline:
         q_drain = _elem(p, "queue", "q-drain")
         q_drain.set_property("max-size-buffers", 10)
         q_drain.set_property("leaky", 2)
-        if tee.get_request_pad("src_%u").link(q_drain.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
-            raise RuntimeError("tee → q-drain link failed")
-        _link(q_drain, sink_drain)
+        _link(q_analytics, q_drain, sink_drain)
     else:
         q_demux = _elem(p, "queue", "q-demux")
         demux = _elem(p, "nvstreamdemux", "demux")
-        if tee.get_request_pad("src_%u").link(q_demux.get_static_pad("sink")) != Gst.PadLinkReturn.OK:
-            raise RuntimeError("tee → q-demux link failed")
-        _link(q_demux, demux)
+        _link(q_analytics, q_demux, demux)
 
         for i, name in enumerate(stream_names):
             demux_pad = demux.get_request_pad(f"src_{i}")
@@ -451,7 +523,25 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> Gst.Pipeline:
                 raise RuntimeError(f"Failed to request demux pad src_{i}")
             _build_egress_branch(p, cfg, i, demux_pad, name, no_rtsp=False)
 
-    return p
+        # Create GstRtspServer AFTER egress branches so all UDP ports are known.
+        # Each factory re-reads its assigned UDP port and serves it as RTSP.
+        # MediaMTX pulls from rtsp://deepstream:RTSP_SERVER_PORT/<name>.
+        rtsp_server = _build_rtsp_server()
+        for i, name in enumerate(stream_names):
+            rtp_port = 5000 + i
+            launch = (
+                f"( udpsrc address=127.0.0.1 port={rtp_port}"
+                f' caps="application/x-rtp,media=video,encoding-name=H264,clock-rate=90000"'
+                f" ! rtph264depay ! h264parse ! rtph264pay name=pay0 pt=96 )"
+            )
+            _add_rtsp_mount(rtsp_server, name, launch)
+        log.info(
+            "GstRtspServer listening on :%s — MediaMTX pulls from rtsp://deepstream:%s/<stream>",
+            RTSP_SERVER_PORT,
+            RTSP_SERVER_PORT,
+        )
+
+    return p, rtsp_server
 
 
 def _resolve_stream_names(names: List[str] | None, n: int) -> List[str]:
@@ -480,10 +570,12 @@ def _bus_cb(_bus, msg: Gst.Message, loop: GLib.MainLoop, live: bool) -> bool:
         log.warning("GStreamer warning: %s [debug: %s]", err.message, dbg)
     elif t == Gst.MessageType.ERROR:
         err, dbg = msg.parse_error()
-        # Live: log and keep running (one flaky camera must not kill the others;
+        # Live: log and keep running (one flaky camera must not kill all sources;
         # nvurisrcbin retries). File: a real error is fatal.
         if live:
-            log.error("GStreamer error (live, continuing): %s [debug: %s]", err.message, dbg)
+            src_name = msg.src.get_name() if msg.src else ""
+            log.error("GStreamer error (continuing): %s [src=%s debug: %s]",
+                      err.message, src_name, dbg)
         else:
             log.error("GStreamer error: %s [debug: %s]", err.message, dbg)
             loop.quit()
@@ -532,7 +624,7 @@ def main() -> None:
     probe_fn = make_analytics_probe(cfg, mqtt_pub, heatmap, crossing, registry, stats)
 
     try:
-        pipeline = build_pipeline(args, cfg, probe_fn)
+        pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn)
     except RuntimeError as exc:
         log.error("Pipeline build failed: %s", exc)
         mqtt_pub.disconnect()
