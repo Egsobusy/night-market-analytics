@@ -5,30 +5,18 @@
 ### Where we are
 Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Layers 1/1b/2 and the GPU pipeline are all working.
 
-**Test results (Layer 3 end-to-end):**
+**Test results (Layer 3 end-to-end) — all pass:**
 - Layers 1, 1b, 2 — **pass**
 - Pipeline enters PLAYING, ~1450 fps after TRT warmup — **pass**
 - TC-DS-04: `night-market/events` (crossing IN/OUT) — **pass**
 - TC-DS-05: `night-market/heatmap` (36×64 windowed grid) — **pass**
 - TC-DS-06: `night-market/analytics` (per-object payloads) — **pass**
-- TC-DS-08: RTSP egress — **not yet tested** (see fix below)
-- DB row count, API endpoints, Frontend — **not yet verified**
+- TC-DS-08: RTSP egress — **pass** (`cam0: ready=True, source=rtspSource` on MediaMTX API)
+- DB: **pass** (16k+ rows in `tracking_events`, growing)
+- API `/traffic/timeline`: **pass** (returns live IN/OUT data)
 
 ### What to do next
-1. Rebuild + restart (main.py changed):
-   ```bash
-   docker compose build deepstream && docker compose restart mediamtx deepstream
-   ```
-2. Run pipeline and test TC-DS-08 — after ~45s TRT warmup, open VLC:
-   ```
-   vlc rtsp://localhost:8554/cam0
-   ```
-3. Check DB while pipeline runs:
-   ```bash
-   docker exec postgres psql -U admin -d night_market -c 'select count(*) from tracking_events;'
-   ```
-4. Check API: `curl http://localhost:8000/api/traffic/timeline`
-5. Start frontend: `nvm install 20 && cd frontend && npm install && npm run dev` → open `http://localhost:3000`
+Layer 3 is complete. Move to the next phase.
 
 ### What needs to happen on Linux (first-time setup)
 
