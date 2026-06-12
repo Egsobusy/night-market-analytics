@@ -1,127 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { fetchCameras, fetchCameraLines, fetchTrafficSummary } from "../api/http";
 import StreamPlayer from "../components/StreamPlayer";
 import LineOverlay from "../components/LineOverlay";
+import PageHeader from "../components/PageHeader";
 
-const MAX_LOGS  = 200;
-const GRID_ROWS = 36;
-const GRID_COLS = 64;
-const DECAY     = 0.92;
-
-// ── Heatmap helpers ───────────────────────────────────────────────────────────
-
-const COLORMAP = [
-  [0.00, [  5,   5,  20]],
-  [0.15, [  0,  60, 200]],
-  [0.35, [  0, 200, 220]],
-  [0.55, [ 50, 220,  50]],
-  [0.75, [230, 210,   0]],
-  [1.00, [220,  30,  20]],
-];
-function lerp(t, stops) {
-  t = Math.max(0, Math.min(1, t));
-  for (let i = 1; i < stops.length; i++) {
-    if (t <= stops[i][0]) {
-      const p = stops[i - 1], c = stops[i];
-      const f = (t - p[0]) / (c[0] - p[0]);
-      return [p[1][0] + f * (c[1][0] - p[1][0]), p[1][1] + f * (c[1][1] - p[1][1]), p[1][2] + f * (c[1][2] - p[1][2])].map(Math.round);
-    }
-  }
-  return stops[stops.length - 1][1];
-}
-function drawHeatmap(canvas, grid, maxVal) {
-  if (!canvas || !grid) return;
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height;
-  const cW = W / GRID_COLS, cH = H / GRID_ROWS;
-  const norm = maxVal > 0 ? maxVal : 1;
-  ctx.clearRect(0, 0, W, H);
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      const val = (grid[r]?.[c] ?? 0) / norm;
-      if (val < 0.01) continue;
-      const [R, G, B] = lerp(val, COLORMAP);
-      ctx.globalAlpha = Math.min(0.9, 0.15 + val * 0.75);
-      ctx.fillStyle = `rgb(${R},${G},${B})`;
-      ctx.fillRect(c * cW, r * cH, cW + 0.5, cH + 0.5);
-    }
-  }
-  ctx.globalAlpha = 1;
-}
-
-// ── HeatmapPanel ──────────────────────────────────────────────────────────────
-
-function HeatmapPanel({ wsMsg }) {
-  const canvasRef    = useRef(null);
-  const containerRef = useRef(null);
-  const gridRef      = useRef(null);
-  const rafRef       = useRef(null);
-  const [stats, setStats] = useState({ peak: 0 });
-
-  useEffect(() => {
-    gridRef.current = Array.from({ length: GRID_ROWS }, () => new Float32Array(GRID_COLS));
-  }, []);
-
-  useEffect(() => {
-    if (!wsMsg || wsMsg.type !== "heatmap") return;
-    const incoming = wsMsg.data;
-    if (!Array.isArray(incoming) || !Array.isArray(incoming[0])) return;
-    const grid = gridRef.current;
-    if (!grid) return;
-    for (let r = 0; r < Math.min(GRID_ROWS, incoming.length); r++)
-      for (let c = 0; c < Math.min(GRID_COLS, incoming[r].length); c++)
-        grid[r][c] = Math.max(grid[r][c], incoming[r][c] ?? 0);
-  }, [wsMsg]);
-
-  useEffect(() => {
-    let frame = 0;
-    const loop = () => {
-      const grid = gridRef.current;
-      if (grid) {
-        let peak = 0;
-        for (let r = 0; r < GRID_ROWS; r++)
-          for (let c = 0; c < GRID_COLS; c++) {
-            grid[r][c] *= DECAY;
-            if (grid[r][c] < 0.5) grid[r][c] = 0;
-            if (grid[r][c] > peak) peak = grid[r][c];
-          }
-        if (frame % 2 === 0) {
-          drawHeatmap(canvasRef.current, grid, peak);
-          setStats({ peak: Math.round(peak) });
-        }
-      }
-      frame++;
-      rafRef.current = requestAnimationFrame(loop);
-    };
-    rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, []);
-
-  useEffect(() => {
-    const resize = () => {
-      const el = containerRef.current, c = canvasRef.current;
-      if (!el || !c) return;
-      c.width = el.clientWidth;
-      c.height = el.clientHeight;
-    };
-    resize();
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, []);
-
-  return (
-    <div style={s.heatPage}>
-      <div style={s.heatHeader}>
-        <span style={s.heatTitle}>Crowd Density Heatmap</span>
-        <span style={s.heatSub}>{GRID_ROWS}×{GRID_COLS} · peak: <strong>{stats.peak}</strong></span>
-      </div>
-      <div ref={containerRef} style={s.heatCanvas}>
-        <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
-        <div style={s.gridOverlay} />
-      </div>
-    </div>
-  );
-}
+const MAX_LOGS = 200;
 
 // ── CameraTile ────────────────────────────────────────────────────────────────
 
@@ -131,7 +15,7 @@ function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
 
   return (
     <div
-      style={{ ...s.tile, borderColor: hover ? "var(--accent)" : "var(--border)" }}
+      style={{ ...s.tile, border: `1px solid ${hover ? "var(--accent)" : "var(--border)"}` }}
       onClick={onClick}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -156,6 +40,15 @@ function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
 
 // ── StatCard + EventLog ───────────────────────────────────────────────────────
 
+function KPI({ label, value, color }) {
+  return (
+    <div style={s.kpi}>
+      <span style={s.kpiLabel}>{label}</span>
+      <span style={{ ...s.kpiValue, color }}>{value}</span>
+    </div>
+  );
+}
+
 function StatCard({ label, value, color }) {
   return (
     <div className="card" style={s.stat}>
@@ -179,7 +72,7 @@ function EventLog({ logs }) {
         {logs.map((e, i) => (
           <div key={i} style={s.logRow}>
             <span style={s.logTime}>{e.time}</span>
-            <span style={{ ...s.logBadge, background: e.direction === "in" ? "#1a3327" : "#3b1a1a", color: e.direction === "in" ? "var(--success)" : "var(--danger)" }}>
+            <span style={{ ...s.logBadge, background: e.direction === "in" ? "var(--success-soft)" : "var(--danger-soft)", color: e.direction === "in" ? "var(--success)" : "var(--danger)" }}>
               {e.direction === "in" ? "IN" : "OUT"}
             </span>
             <span style={{ color: "var(--text-sec)", fontSize: 11 }}>
@@ -199,7 +92,6 @@ export default function LiveDashboard({ wsMsg }) {
   const [cameras, setCameras]   = useState([]);
   const [camLines, setCamLines] = useState({});   // { camName: [lines] }
   const [selected, setSelected] = useState(null);
-  const [tab, setTab]           = useState("live");
   const [logs, setLogs]         = useState([]);
   const [perCam, setPerCam]     = useState({});
   const [perLine, setPerLine]   = useState({});   // { "cam:line": {in, out} }
@@ -251,33 +143,26 @@ export default function LiveDashboard({ wsMsg }) {
   const totalIn  = Object.values(perCam).reduce((a, c) => a + c.in,  0);
   const totalOut = Object.values(perCam).reduce((a, c) => a + c.out, 0);
 
-  const TabBar = () => (
-    <div style={s.tabBar}>
-      <button style={{ ...s.tabBtn, ...(tab === "live"    ? s.tabActive : {}) }} onClick={() => { setTab("live");    setSelected(null); }}>Live Cameras</button>
-      <button style={{ ...s.tabBtn, ...(tab === "heatmap" ? s.tabActive : {}) }} onClick={() => { setTab("heatmap"); setSelected(null); }}>Heatmap</button>
-      {tab === "live" && (
-        <div style={s.totalRow}>
-          <span style={{ color: "var(--success)" }}>↑ {totalIn}</span>
-          <span style={{ color: "var(--danger)" }}>↓ {totalOut}</span>
-          <span style={{ color: "var(--accent)" }}>Net {totalIn - totalOut}</span>
-        </div>
-      )}
+  const Totals = () => (
+    <div style={s.totalRow}>
+      <KPI label="In today"  value={totalIn}             color="var(--success)" />
+      <KPI label="Out today" value={totalOut}            color="var(--danger)"  />
+      <KPI label="Net"       value={totalIn - totalOut}  color="var(--accent)"  />
     </div>
   );
 
-  if (tab === "heatmap") {
-    return (
-      <div style={s.page}>
-        <TabBar />
-        <HeatmapPanel wsMsg={wsMsg} />
-      </div>
-    );
-  }
+  const Header = () => (
+    <PageHeader
+      title="Live Cameras"
+      subtitle="Real-time monitoring with person detection and line-crossing counts. Click a camera to expand."
+      actions={<Totals />}
+    />
+  );
 
   if (cameras.length === 0) {
     return (
       <div style={s.page}>
-        <TabBar />
+        <Header />
         <div style={s.empty}>
           <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
             <rect x="3" y="8" width="26" height="20" rx="3" stroke="var(--text-muted)" strokeWidth="1.5" />
@@ -312,7 +197,7 @@ export default function LiveDashboard({ wsMsg }) {
             ))}
           </div>
           <div style={{ flex: 1 }} />
-          <button style={{ ...s.tabBtn, ...(tab === "heatmap" ? s.tabActive : {}) }} onClick={() => setTab("heatmap")}>Heatmap</button>
+          <Link to="/safety" style={s.backBtn}>Heatmap →</Link>
         </div>
         <div style={s.detailContent}>
           <StreamPlayer
@@ -344,7 +229,7 @@ export default function LiveDashboard({ wsMsg }) {
   const cols = cameras.length <= 2 ? cameras.length : 2;
   return (
     <div style={s.page}>
-      <TabBar />
+      <Header />
       <div style={{ ...s.grid, gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
         {cameras.map(cam => (
           <CameraTile
@@ -364,18 +249,22 @@ export default function LiveDashboard({ wsMsg }) {
 // ── Styles ────────────────────────────────────────────────────────────────────
 
 const s = {
-  page: { display: "flex", flexDirection: "column", height: "100%", padding: 16, gap: 12, overflow: "auto" },
+  page: { display: "flex", flexDirection: "column", height: "100%", padding: "16px 20px", gap: 12, overflow: "auto" },
 
-  tabBar:   { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 },
-  tabBtn:   { background: "none", border: "1px solid var(--border)", borderRadius: 6, padding: "5px 14px", color: "var(--text-sec)", fontSize: 12, fontWeight: 500, cursor: "pointer" },
-  tabActive:{ background: "var(--bg-card)", color: "var(--text-pri)", borderColor: "var(--accent)" },
-  totalRow: { marginLeft: "auto", display: "flex", gap: 16, fontSize: 13, fontWeight: 600 },
+  totalRow: { display: "flex", gap: 10 },
+  kpi: {
+    display: "flex", flexDirection: "column", alignItems: "center", gap: 1,
+    background: "var(--bg-card)", border: "1px solid var(--border)",
+    borderRadius: "var(--radius-sm)", padding: "6px 16px", minWidth: 86,
+  },
+  kpiLabel: { fontSize: 10, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-muted)" },
+  kpiValue: { fontSize: 18, fontWeight: 700, fontFamily: "var(--font-mono)", lineHeight: 1.2 },
 
   grid: { display: "grid", gap: 12, flex: 1, alignContent: "start", gridAutoRows: "min-content" },
   tile: {
-    background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 8,
+    background: "var(--bg-card)", borderRadius: "var(--radius)",
     overflow: "hidden", cursor: "pointer", transition: "border-color 0.15s",
-    display: "flex", flexDirection: "column",
+    display: "flex", flexDirection: "column", boxShadow: "var(--shadow-card)",
   },
   // 1920/1088 matches the muxer output exactly so the SVG line overlay
   // (normalised coords × container size) aligns with the video content.
@@ -402,7 +291,7 @@ const s = {
     background: "none", border: "1px solid var(--border)", borderRadius: 5,
     padding: "3px 10px", color: "var(--text-muted)", fontSize: 11, cursor: "pointer",
   },
-  pillActive: { background: "var(--bg-card)", borderColor: "var(--accent)", color: "var(--text-pri)" },
+  pillActive: { background: "var(--accent-soft)", border: "1px solid var(--accent)", color: "var(--text-pri)" },
   detailContent: { display: "flex", gap: 12, flex: 1, minHeight: 0 },
   detailVideo: { flex: "0 0 68%", aspectRatio: "1920/1088", alignSelf: "flex-start", borderRadius: 8, overflow: "hidden", minWidth: 0, maxHeight: "100%" },
   detailSide: { flex: 1, display: "flex", flexDirection: "column", gap: 10, minWidth: 0, overflow: "hidden" },
@@ -419,19 +308,4 @@ const s = {
   logRow:   { display: "flex", alignItems: "center", gap: 8, padding: "2px 12px" },
   logTime:  { color: "var(--text-muted)", minWidth: 68 },
   logBadge: { borderRadius: 3, padding: "1px 5px", fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", minWidth: 24, textAlign: "center" },
-
-  heatPage: { flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 },
-  heatHeader: { display: "flex", alignItems: "center", gap: 16, flexShrink: 0 },
-  heatTitle: { fontSize: 14, fontWeight: 600, color: "var(--text-pri)" },
-  heatSub: { fontSize: 12, color: "var(--text-muted)" },
-  heatCanvas: {
-    flex: 1, background: "var(--bg-surface)", border: "1px solid var(--border)",
-    borderRadius: 8, overflow: "hidden", position: "relative", minHeight: 0,
-  },
-  gridOverlay: {
-    position: "absolute", inset: 0,
-    backgroundImage: `linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px)`,
-    backgroundSize: `${100 / GRID_COLS}% ${100 / GRID_ROWS}%`,
-    opacity: 0.18, pointerEvents: "none",
-  },
 };

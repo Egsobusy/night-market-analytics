@@ -109,6 +109,9 @@ async def _dispatch(topic: str, payload: dict) -> None:
                  (zone.direction or "").upper(), zone.zone_id, zone.stream_id)
 
     elif topic == f"{TOPIC_PREFIX}/heatmap":
-        # SafetyDashboard expects `data` to be the grid array itself, not the
-        # full envelope ({frame, timestamp, rows, cols, grid}).
-        await ws_manager.broadcast("heatmap", payload.get("grid", []))
+        # Per-camera grids: the frontend filters by stream_id and overlays the
+        # density on that camera's live video.
+        await ws_manager.broadcast("heatmap", {
+            "stream_id": payload.get("stream_id", "unknown"),
+            "grid": payload.get("grid", []),
+        })

@@ -237,13 +237,17 @@ def _draw_lines_overlay(
 def make_analytics_probe(
     cfg: AppConfig,
     mqtt_pub: MQTTPublisher,
-    heatmap: HeatmapAccumulator,
+    heatmaps: Dict[int, HeatmapAccumulator],
     crossing: LineCrossingTracker,
     registry: TrackRegistry,
     stats: StatsCollector,
     stream_names: List[str] | None = None,
 ):
-    """Factory → BUFFER pad-probe callback attached to the batched buffer."""
+    """Factory → BUFFER pad-probe callback attached to the batched buffer.
+
+    ``heatmaps`` is one accumulator per source — a single global grid would
+    overlay the densities of unrelated scenes into meaningless noise.
+    """
 
     _names: List[str] = list(stream_names or [])
 
@@ -286,6 +290,9 @@ def make_analytics_probe(
             # native resolution differs from the muxer.
             frame_w = cfg.muxer_w
             frame_h = cfg.muxer_h
+            heatmap = heatmaps.setdefault(
+                src_id, HeatmapAccumulator(cfg.heatmap_rows, cfg.heatmap_cols)
+            )
 
             l_obj = frame_meta.obj_meta_list
             while l_obj is not None:
@@ -352,20 +359,23 @@ def make_analytics_probe(
                 evt["line_id"], evt["direction"], evt["track_id"], evt["stream_name"],
             )
 
-        # ── Publish heatmap snapshot, then RESET the window (Phase 1.1) ─────
+        # ── Publish per-camera heatmap snapshots, then RESET each window ────
         if publish_heatmap:
-            mqtt_pub.publish(
-                f"{cfg.topic_prefix}/heatmap",
-                {
-                    "frame": batch_idx,
-                    "timestamp": time.time(),
-                    "rows": heatmap.rows,
-                    "cols": heatmap.cols,
-                    "grid": heatmap.snapshot(),
-                },
-                qos=0,
-            )
-            heatmap.reset()
+            now = time.time()
+            for src_id, heatmap in heatmaps.items():
+                mqtt_pub.publish(
+                    f"{cfg.topic_prefix}/heatmap",
+                    {
+                        "stream_id": _name(src_id),
+                        "frame": batch_idx,
+                        "timestamp": now,
+                        "rows": heatmap.rows,
+                        "cols": heatmap.cols,
+                        "grid": heatmap.snapshot(),
+                    },
+                    qos=0,
+                )
+                heatmap.reset()
 
         # ── Publish per-object analytics payloads (direct, bypasses nvmsgbroker) ─
         if analytics_batch:
@@ -770,7 +780,7 @@ def main() -> None:
         sys.exit(1)
 
     stream_names = _resolve_stream_names(getattr(args, "stream_name", None), len(args.source))
-    heatmap = HeatmapAccumulator(cfg.heatmap_rows, cfg.heatmap_cols)
+    heatmaps: Dict[int, HeatmapAccumulator] = {}
     if args.from_backend:
         initial_map = _build_lines_by_source(cameras_data, stream_names)
         crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map)
@@ -783,7 +793,7 @@ def main() -> None:
     mqtt_pub = MQTTPublisher(cfg.mqtt_host, cfg.mqtt_port)
     mqtt_pub.connect()
 
-    probe_fn = make_analytics_probe(cfg, mqtt_pub, heatmap, crossing, registry, stats, stream_names)
+    probe_fn = make_analytics_probe(cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names)
 
     try:
         pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn)

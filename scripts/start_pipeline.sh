@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
-# Start the DeepStream pipeline inside the running `deepstream` container,
-# loading cameras + counting lines from the backend API.
+# MANUAL pipeline start (development) — the deepstream compose service
+# normally runs the pipeline automatically via run_edge.sh.
 #
-# Usage:
+# Use this when you commented out the service `command:` for manual control,
+# or to try a different model/tracker without editing compose:
 #   ./scripts/start_pipeline.sh [yolo26|rtdetr] [bytetrack|nvdcf]
-#
-# Prereqs: docker compose stack up, backend running on the host (port 8000).
 set -euo pipefail
 
 MODEL="${1:-yolo26}"
 TRACKER="${2:-bytetrack}"
 
-# The backend runs on the host; the container reaches it via the bridge gateway.
-GATEWAY=$(docker network inspect night-market-analytics_night-market-net \
-          --format '{{(index .IPAM.Config 0).Gateway}}')
+# Backend runs as a compose service on the same network.
+BACKEND_URL="${BACKEND_URL:-http://backend:8000}"
 
 docker exec deepstream pkill -f "main.py" 2>/dev/null && sleep 2 || true
 
-echo "Starting pipeline: model=$MODEL tracker=$TRACKER backend=http://$GATEWAY:8000"
-exec docker exec -e BACKEND_URL="http://$GATEWAY:8000" deepstream \
+echo "Starting pipeline: model=$MODEL tracker=$TRACKER backend=$BACKEND_URL"
+exec docker exec -e BACKEND_URL="$BACKEND_URL" deepstream \
     python3 /app/main.py --from-backend --model "$MODEL" --tracker "$TRACKER"

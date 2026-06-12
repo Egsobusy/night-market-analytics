@@ -190,7 +190,7 @@ const cs = {
   bar:       { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", flexShrink: 0 },
   label:     { fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginRight: 4 },
   pill:      { background: "none", border: "1px solid var(--border)", borderRadius: 5, padding: "4px 12px", color: "var(--text-sec)", fontSize: 12, cursor: "pointer" },
-  pillActive:{ background: "var(--bg-card)", borderColor: "var(--accent)", color: "var(--text-pri)", fontWeight: 600 },
+  pillActive:{ background: "var(--accent-soft)", border: "1px solid var(--accent)", color: "var(--text-pri)", fontWeight: 600 },
 };
 
 // ── Main page ─────────────────────────────────────────────────────────────────

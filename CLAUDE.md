@@ -21,10 +21,29 @@ Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Full stack verif
 - Pipeline ~106 fps across 4 sources (1 file + 3 remote RTSP cams); crossings → MQTT →
   Postgres → WebSocket → dashboards, all real data.
 
-### How to run (after `docker compose up -d`, backend on host:8000, frontend on :3000)
+### How to run — fully containerized, survives reboots
 ```bash
-./scripts/start_pipeline.sh [yolo26|rtdetr] [bytetrack|nvdcf]
+docker compose up -d        # postgres, mosquitto, mediamtx, backend, frontend, deepstream
 ```
+Everything (including the pipeline, via `deepstream_app/run_edge.sh`) starts
+automatically with `restart: unless-stopped` — after a host reboot the whole
+stack comes back by itself (Docker service is boot-enabled). Frontend: :3000,
+backend API: :8000. Model/tracker via env: `NM_MODEL=yolo26|rtdetr`,
+`NM_TRACKER=bytetrack|nvdcf` (then `docker compose up -d deepstream`).
+
+**Adding/changing cameras**: edit in the UI (Cameras page), then
+`docker compose restart deepstream`. MediaMTX uses a wildcard path (pulls
+`rtsp://deepstream:8556/<name>` on demand) so any camera name streams without
+config changes. Engines are built with max batch 8 → up to 8 cameras; beyond
+that rebuild with a larger `--maxShapes`.
+
+**Heatmaps are per camera** (`night-market/heatmap` carries `stream_id`; one
+`HeatmapAccumulator` per source). A single global grid mixing all cameras'
+scenes is meaningless noise — do not regress this.
+
+Dev mode: run backend on host (`uvicorn main:app` in `backend/`, needs
+`POSTGRES_HOST=localhost MQTT_BROKER_HOST=localhost`) + `npm run dev` in
+`frontend/`; stop the containerized pair first (ports 8000/3000).
 
 ### What needs to happen on Linux (first-time setup)
 

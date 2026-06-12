@@ -8,6 +8,11 @@ services:
       context: .
       dockerfile: docker/deepstream/Dockerfile
     container_name: deepstream
+    # Continuous operation: waits for the backend API, then runs the pipeline.
+    # The restart policy re-runs it after crashes and host reboots.
+    # For manual control instead, comment this command out (container falls
+    # back to `tail -f /dev/null`) and use scripts/start_pipeline.sh.
+    command: ["bash", "/app/run_edge.sh"]
     environment:
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
       NVIDIA_DRIVER_CAPABILITIES: all
@@ -20,6 +25,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
       MEDIAMTX_RTSP_HOST: mediamtx
+      BACKEND_URL: http://backend:8000
+      NM_MODEL: ${NM_MODEL:-yolo26}      # yolo26 | rtdetr
+      NM_TRACKER: ${NM_TRACKER:-bytetrack}
     volumes:
       - ./deepstream_app:/app
       - ./dataset:/data/videos:ro
@@ -31,6 +39,8 @@ services:
         condition: service_started
       mediamtx:
         condition: service_started
+      backend:
+        condition: service_started
     deploy:
       resources:
         reservations:
@@ -38,6 +48,49 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu, video, compute, utility]
+    networks:
+      - night-market-net
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────
+  # FastAPI backend — MQTT → Postgres + WebSocket + REST
+  # ─────────────────────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend/Dockerfile
+    container_name: backend
+    environment:
+      MQTT_BROKER_HOST: mosquitto
+      MQTT_BROKER_PORT: "1883"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-night_market}
+      POSTGRES_USER: ${POSTGRES_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mosquitto:
+        condition: service_started
+    networks:
+      - night-market-net
+    restart: unless-stopped
+
+  # ─────────────────────────────────────────────
+  # React frontend — static build served by nginx (proxies /api + /ws)
+  # ─────────────────────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend/Dockerfile
+    container_name: frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
     networks:
       - night-market-net
     restart: unless-stopped

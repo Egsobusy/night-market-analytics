@@ -4,6 +4,7 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from "recharts";
 import {
+import PageHeader from "../components/PageHeader";
   fetchHourlyTraffic, fetchTimeline, fetchDemographics, fetchZones, fetchCameras,
 } from "../api/http";
 
@@ -73,7 +74,10 @@ export default function AnalyticsDashboard() {
 
   return (
     <div style={s.page}>
-      <h2 style={s.heading}>Analytics Explorer</h2>
+      <PageHeader
+        title="Analytics Explorer"
+        subtitle="Query historical traffic, crossings and demographics by time range and camera."
+      />
 
       {/* Filter bar */}
       <div className="card" style={s.filterBar}>

@@ -62,15 +62,13 @@ authInternalUsers:
       - action: pprof
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
-# cam0 / cam1: MediaMTX pulls from DeepStream's internal GstRtspServer.
-# VLC connects to rtsp://localhost:8554/cam0 as before.
+# Wildcard: ANY requested path is pulled on demand from DeepStream's internal
+# GstRtspServer (port 8556) under the same name. Adding a camera in the UI
+# therefore needs no MediaMTX config change — the stream name just works.
+# VLC: rtsp://localhost:8554/<camera-name>
 paths:
-  cam0:
-    source: rtsp://deepstream:8556/cam0
-  cam1:
-    source: rtsp://deepstream:8556/cam1
-  cam2:
-    source: rtsp://deepstream:8556/cam2
-  cam3:
-    source: rtsp://deepstream:8556/cam3
-  "~.*": {}
+  "~^(.+)$":
+    source: rtsp://deepstream:8556/$G1
+    sourceOnDemand: yes
+    sourceOnDemandStartTimeout: 20s
+    sourceOnDemandCloseAfter: 15s

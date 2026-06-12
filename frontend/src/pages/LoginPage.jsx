@@ -79,7 +79,7 @@ const s = {
   field:     { marginBottom: 16 },
   label:     { display: "block", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: "var(--text-sec)", marginBottom: 6 },
   input:     { width: "100%", background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 8, padding: "10px 14px", color: "var(--text-pri)", fontSize: 14, outline: "none", boxSizing: "border-box" },
-  error:     { marginBottom: 12, color: "var(--danger)", fontSize: 12, background: "#3b1a1a", padding: "8px 12px", borderRadius: 6 },
+  error:     { marginBottom: 12, color: "var(--danger)", fontSize: 12, background: "var(--danger-soft)", padding: "8px 12px", borderRadius: 6 },
   loginBtn:  { width: "100%", border: "none", borderRadius: 8, padding: "11px 0", fontWeight: 700, fontSize: 14, color: "#fff", cursor: "pointer", background: "var(--accent)", marginBottom: 16 },
   hint:      { fontSize: 11, color: "var(--text-muted)", textAlign: "center" },
 };

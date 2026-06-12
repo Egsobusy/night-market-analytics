@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { fetchCameras, createCamera, updateCamera, deleteCamera } from "../api/http";
+import PageHeader from "../components/PageHeader";
 
 const EMPTY_FORM = { name: "", uri: "", enabled: true, sort_order: 0 };
 
@@ -51,8 +52,10 @@ export default function CamerasPage() {
 
   return (
     <div style={s.page}>
-      <h2 style={s.heading}>Camera Management</h2>
-      <p style={s.note}>Camera changes take effect on pipeline restart.</p>
+      <PageHeader
+        title="Camera Management"
+        subtitle="Add, edit or disable cameras. Changes take effect after a pipeline restart (docker compose restart deepstream)."
+      />
 
       {/* Table */}
       <div className="card" style={s.tableCard}>
@@ -164,9 +167,9 @@ const s = {
   label:    { display: "flex", flexDirection: "column", gap: 6, fontSize: 12, fontWeight: 600, color: "var(--text-sec)" },
   hint:     { fontWeight: 400, color: "var(--text-muted)" },
   input:    { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 6, padding: "7px 10px", color: "var(--text-pri)", fontSize: 13, outline: "none" },
-  error:    { color: "var(--danger)", fontSize: 12, marginBottom: 12, padding: "8px 12px", background: "#3b1a1a", borderRadius: 6 },
+  error:    { color: "var(--danger)", fontSize: 12, marginBottom: 12, padding: "8px 12px", background: "var(--danger-soft)", borderRadius: 6 },
   actions:  { display: "flex", gap: 8, alignItems: "center" },
   btnPrimary: { background: "var(--accent)", color: "#fff", border: "none", borderRadius: 6, padding: "8px 18px", fontWeight: 600, fontSize: 13, cursor: "pointer" },
   btnSm:    { background: "var(--bg-surface)", color: "var(--text-sec)", border: "1px solid var(--border)", borderRadius: 6, padding: "5px 12px", fontSize: 12, cursor: "pointer" },
-  btnDanger:{ background: "#3b1a1a", color: "var(--danger)", borderColor: "var(--danger)" },
+  btnDanger:{ background: "var(--danger-soft)", color: "var(--danger)", borderColor: "var(--danger)" },
 };

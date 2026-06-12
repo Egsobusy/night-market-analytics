@@ -29,9 +29,9 @@ const NAV = [
 ];
 
 const ROLE_STYLE = {
-  admin:    { color: "#e53e3e", bg: "#3b1a1a", label: "Admin" },
-  operator: { color: "#d69e2e", bg: "#3b2f10", label: "Operator" },
-  user:     { color: "#38a169", bg: "#1a3327", label: "User" },
+  admin:    { color: "#e53e3e", bg: "var(--danger-soft)", label: "Admin" },
+  operator: { color: "#d69e2e", bg: "var(--warning-soft)", label: "Operator" },
+  user:     { color: "#38a169", bg: "var(--success-soft)", label: "User" },
 };
 
 export default function Sidebar({ wsStatus }) {
