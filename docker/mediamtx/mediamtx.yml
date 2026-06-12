@@ -6,6 +6,13 @@
 logLevel: info
 logDestinations: [stdout]
 
+# TRT engine first-batch warmup can take ~45s.  DeepStream now runs a
+# GstRtspServer (port 8556) and MediaMTX pulls from it, so the old
+# rtspclientsink publish-session timeout no longer applies.
+# Keep generous timeouts for the pull connection.
+readTimeout: 120s
+writeTimeout: 120s
+
 # ── Management API ─────────────────────────────────────────────────────────────
 api: true
 apiAddress: :9997
@@ -55,7 +62,11 @@ authInternalUsers:
       - action: pprof
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
+# cam0 / cam1: MediaMTX pulls from DeepStream's internal GstRtspServer.
+# VLC connects to rtsp://localhost:8554/cam0 as before.
 paths:
-  cam0: {}
-  cam1: {}
+  cam0:
+    source: rtsp://deepstream:8556/cam0
+  cam1:
+    source: rtsp://deepstream:8556/cam1
   "~.*": {}

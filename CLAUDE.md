@@ -3,14 +3,34 @@
 ## 0. Current Status & What To Do Next
 
 ### Where we are
-All development and testing so far was done on **Windows 11 + WSL2 + RTX 5070 Ti (Blackwell, SM 12.0)**.
-- Layers 1, 1b, 2 (unit tests, backend integration, static check) — **all pass** on WSL2.
-- Layer 3 (GPU pipeline) — **blocked on WSL2**: nvstreammux stalls ~50s, 0 fps. This is a confirmed WSL2/Blackwell platform limitation, not a code bug.
-- Frontend — verified working (Live, BI, Safety dashboards all render correctly).
-- All changes pushed to GitHub. Repo is clean.
+Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Layers 1/1b/2 and the GPU pipeline are all working.
 
-### What needs to happen on Linux
-The next step is to run the full GPU pipeline (TC-DS-03 through TC-DS-08) on **real Linux with native NVIDIA drivers**.
+**Test results (Layer 3 end-to-end):**
+- Layers 1, 1b, 2 — **pass**
+- Pipeline enters PLAYING, ~1450 fps after TRT warmup — **pass**
+- TC-DS-04: `night-market/events` (crossing IN/OUT) — **pass**
+- TC-DS-05: `night-market/heatmap` (36×64 windowed grid) — **pass**
+- TC-DS-06: `night-market/analytics` (per-object payloads) — **pass**
+- TC-DS-08: RTSP egress — **not yet tested** (see fix below)
+- DB row count, API endpoints, Frontend — **not yet verified**
+
+### What to do next
+1. Rebuild + restart (main.py changed):
+   ```bash
+   docker compose build deepstream && docker compose restart mediamtx deepstream
+   ```
+2. Run pipeline and test TC-DS-08 — after ~45s TRT warmup, open VLC:
+   ```
+   vlc rtsp://localhost:8554/cam0
+   ```
+3. Check DB while pipeline runs:
+   ```bash
+   docker exec postgres psql -U admin -d night_market -c 'select count(*) from tracking_events;'
+   ```
+4. Check API: `curl http://localhost:8000/api/traffic/timeline`
+5. Start frontend: `nvm install 20 && cd frontend && npm install && npm run dev` → open `http://localhost:3000`
+
+### What needs to happen on Linux (first-time setup)
 
 After `git clone`, three things are missing from the repo and must be built/copied:
 
@@ -38,6 +58,8 @@ After `git clone`, three things are missing from the repo and must be built/copi
 - `**/*.so` in `.gitignore` — compiled binaries must be built on the target machine.
 - `NVIDIA_DISABLE_REQUIRE: "1"` in `docker-compose.yml` — required for Blackwell SM 12.0.
 - TRT 10.8 installed via pip in `docker/deepstream/Dockerfile` — DS 7.1 ships TRT 10.3 which cannot compile for SM 12.0.
+- **nvmsgbroker removed** — tee branch + GstBaseTransform COW copy strips NvDsBatchMeta; nvmsgconv produced empty payloads. Analytics now published directly from the Python probe via paho (`night-market/analytics`).
+- **rtspclientsink removed** — MediaMTX's gortsplib has a hardcoded 60s RTSP session timeout; during TRT warmup (45s) the publish session was dropped and the flush propagated back through the pipeline, stalling the probe. Replaced with `udpsink` (fire-and-forget, never blocks) + `GstRtspServer` on port 8556. MediaMTX now pulls from `rtsp://deepstream:8556/<name>` and re-serves on 8554.
 
 ### Commit message rules (user preference)
 - Lowercase, no trailing period, short and clear, English, no co-author line.
@@ -50,7 +72,7 @@ After `git clone`, three things are missing from the repo and must be built/copi
   - `nvmultiobjecttracker`: Low-level tracking using native **ByteTrack** (`libnvds_nvmultiobjecttracker.so`) or **NvDCF** dynamically via `--tracker [nvdcf|bytetrack]`.
   - `nvinfer` (Secondary GIE): Secondary model for Age/Gender classification on detected pedestrian crops.
   - `nvds_osd`: Draws bounding boxes, tracking IDs, user lines, and heatmaps on VRAM.
-  - `nvmsgbroker`: Sends real-time metadata (IN/OUT event, demographics, coordinates) via MQTT to FastAPI.
+  - Python pad-probe: Publishes analytics payloads (crossing events, heatmap, per-object) directly via paho-mqtt. nvmsgbroker is not used (strips NvDsBatchMeta on tee branches).
 - **Backend (FastAPI)**: Receives MQTT events -> Saves to PostgreSQL -> Broadcasts via WebSockets.
 - **Frontend (ReactJS)**: Live Monitoring Dashboard (RTSP Stream), BI Dashboard (Charts), and Operations Dashboard (Dynamic Canvas Heatmap).
 
