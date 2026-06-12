@@ -1,12 +1,19 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { useState, useCallback } from "react";
-import Navbar from "./components/Navbar";
-import LiveDashboard  from "./pages/LiveDashboard";
-import BIDashboard    from "./pages/BIDashboard";
-import SafetyDashboard from "./pages/SafetyDashboard";
+import { AuthProvider, useAuth } from "./context/AuthContext";
+import Sidebar           from "./components/Sidebar";
+import LoginPage         from "./pages/LoginPage";
+import LiveDashboard     from "./pages/LiveDashboard";
+import BIDashboard       from "./pages/BIDashboard";
+import SafetyDashboard   from "./pages/SafetyDashboard";
+import CamerasPage       from "./pages/CamerasPage";
+import AnalyticsDashboard from "./pages/AnalyticsDashboard";
+import LineEditorPage    from "./pages/LineEditorPage";
+import DataPage          from "./pages/DataPage";
 import useWebSocket from "./hooks/useWebSocket";
 
-export default function App() {
+function AppShell() {
+  const { session } = useAuth();
   const [lastMsg, setLastMsg] = useState(null);
 
   const handleMessage = useCallback((msg) => {
@@ -15,14 +22,33 @@ export default function App() {
 
   const wsStatus = useWebSocket(handleMessage);
 
+  if (!session) return <LoginPage />;
+
+  return (
+    <div style={{ display: "flex", height: "100vh", overflow: "hidden" }}>
+      <Sidebar wsStatus={wsStatus} />
+      <main style={{ flex: 1, overflow: "auto", height: "100vh" }}>
+        <Routes>
+          <Route path="/"          element={<LiveDashboard   wsMsg={lastMsg} />} />
+          <Route path="/bi"        element={<BIDashboard />} />
+          <Route path="/analytics" element={<AnalyticsDashboard />} />
+          <Route path="/safety"    element={<SafetyDashboard wsMsg={lastMsg} />} />
+          <Route path="/cameras"   element={<CamerasPage />} />
+          <Route path="/lines"     element={<LineEditorPage />} />
+          <Route path="/data"      element={<DataPage />} />
+          <Route path="*"          element={<Navigate to="/" replace />} />
+        </Routes>
+      </main>
+    </div>
+  );
+}
+
+export default function App() {
   return (
     <BrowserRouter>
-      <Navbar wsStatus={wsStatus} />
-      <Routes>
-        <Route path="/"       element={<LiveDashboard   wsMsg={lastMsg} />} />
-        <Route path="/bi"     element={<BIDashboard />} />
-        <Route path="/safety" element={<SafetyDashboard wsMsg={lastMsg} />} />
-      </Routes>
+      <AuthProvider>
+        <AppShell />
+      </AuthProvider>
     </BrowserRouter>
   );
 }

@@ -1,4 +1,3 @@
-# Night market finetuned model labels
-# Update this file to match the exact classes your finetuned YOLO26 was trained on.
-# One label per line, index = line number (0-based).
+car
+motorcycle
 person

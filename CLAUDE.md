@@ -3,20 +3,28 @@
 ## 0. Current Status & What To Do Next
 
 ### Where we are
-Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Layers 1/1b/2 and the GPU pipeline are all working.
+Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Full stack verified end-to-end (June 2026):
 
-**Test results (Layer 3 end-to-end) — all pass:**
-- Layers 1, 1b, 2 — **pass**
-- Pipeline enters PLAYING, ~1450 fps after TRT warmup — **pass**
-- TC-DS-04: `night-market/events` (crossing IN/OUT) — **pass**
-- TC-DS-05: `night-market/heatmap` (36×64 windowed grid) — **pass**
-- TC-DS-06: `night-market/analytics` (per-object payloads) — **pass**
-- TC-DS-08: RTSP egress — **pass** (`cam0: ready=True, source=rtspSource` on MediaMTX API)
-- DB: **pass** (16k+ rows in `tracking_events`, growing)
-- API `/traffic/timeline`: **pass** (returns live IN/OUT data)
+- **Finetuned models live**: `--model yolo26` (best_yolo26m, default) and `--model rtdetr`
+  (best_rtdetr_l), both 3-class (car/motorcycle/person — person = class **2**), FP16 engines
+  with dynamic batch 1–4 in `deepstream_app/models/pgie/finetuned/`. Cars/motorcycles are
+  excluded via `filter-out-class-ids` so only people reach tracking/counting.
+- **Line crossing fixed**: counts only within the drawn segment (not the infinite line);
+  IN = crossing onto the right side of P1→P2 (green tick in UI + OSD marks the IN side);
+  per-line IN/OUT tallies are burned into the video by nvdsosd. Lines drawn in the UI
+  hot-reload on the edge within 5 s (`--from-backend`).
+- **Streams smooth**: WebRTC (WHEP, port 8889) is the primary playback path with HLS
+  fallback + auto-retry (`frontend/src/components/StreamPlayer.jsx`); 1920×1088@25,
+  6 Mbps, idrinterval=30, 4 MB udpsrc buffers.
+- **Fake data removed**: `seed_fake_data.py` deleted; `DELETE /api/data` erases by
+  target/time-range/camera (Data page in the UI, admin role).
+- Pipeline ~106 fps across 4 sources (1 file + 3 remote RTSP cams); crossings → MQTT →
+  Postgres → WebSocket → dashboards, all real data.
 
-### What to do next
-Layer 3 is complete. Move to the next phase.
+### How to run (after `docker compose up -d`, backend on host:8000, frontend on :3000)
+```bash
+./scripts/start_pipeline.sh [yolo26|rtdetr] [bytetrack|nvdcf]
+```
 
 ### What needs to happen on Linux (first-time setup)
 
@@ -27,13 +35,20 @@ After `git clone`, three things are missing from the repo and must be built/copi
    docker exec deepstream bash -c "cd /app/nvdsinfer_custom && make"
    ```
 
-2. **TensorRT engine** — export YOLO26 to ONNX, then compile:
+2. **TensorRT engines (finetuned)** — copy the `.pt` weights from `models/` into
+   `deepstream_app/models/pgie/finetuned/`, then inside the container:
    ```bash
-   # Inside container
    pip install ultralytics
-   python3 -c "from ultralytics import YOLO; YOLO('yolo26n.pt').export(format='onnx')"
-   # Then run trtexec as documented in TESTING.md §3.1
+   cd /app/models/pgie/finetuned
+   python3 -c "from ultralytics import YOLO; YOLO('best_yolo26m.pt').export(format='onnx', dynamic=True, imgsz=640, opset=17)"
+   python3 -c "from ultralytics import RTDETR; RTDETR('best_rtdetr_l.pt').export(format='onnx', dynamic=True, imgsz=640, opset=17)"
+   trtexec --onnx=best_yolo26m.onnx  --saveEngine=best_yolo26m_b4_gpu0_fp16.engine  --fp16 \
+           --minShapes=images:1x3x640x640 --optShapes=images:4x3x640x640 --maxShapes=images:4x3x640x640
+   trtexec --onnx=best_rtdetr_l.onnx --saveEngine=best_rtdetr_l_b4_gpu0_fp16.engine --fp16 \
+           --minShapes=images:1x3x640x640 --optShapes=images:4x3x640x640 --maxShapes=images:4x3x640x640
    ```
+   (YOLO26 output: `[300,6]` pixel xyxy; RT-DETR output: `[300,6]` **normalised cxcywh**
+   — parsed by `NvDsInferParseCustomRTDETR` in the same custom lib.)
 
 3. **`dataset/walking.mp4`** — copy manually (gitignored large binary):
    ```bash
@@ -41,6 +56,17 @@ After `git clone`, three things are missing from the repo and must be built/copi
    ```
 
 ### Known issues already fixed (do not reintroduce)
+- **No `sys.exit` inside GLib callbacks** — `_fetch_cameras_from_backend` raises; the
+  hot-reload poller catches and retries. `sys.exit` in a GLib timer segfaults the process
+  (it previously killed the pipeline whenever the backend restarted).
+- Probe normalises bbox centroids by **muxer** dims (`cfg.muxer_w/h`), not
+  `frame_meta.source_frame_width` — rect_params live in muxer space; source dims misalign
+  lines for any camera whose native resolution differs.
+- dGPU `nvv4l2h264enc` has **no `insert-sps-pps`** property (Jetson-only) — SPS/PPS
+  repetition comes from `rtph264pay config-interval=-1`.
+- cam0 file URI must be `file:///data/videos/walking.mp4` (compose mounts `./dataset` at
+  `/data/videos`; `/app` is `deepstream_app/`).
+- nvinfer label files must contain **only labels** (no comment lines) — every line is an index.
 - `input-blob-name` and `async-mode` removed from `config_infer_primary.txt` (DS 7.1 rejects them).
 - `nvurisrcbin` used for all sources (file:// and rtsp://) — do not revert to manual decode chain.
 - `**/*.so` in `.gitignore` — compiled binaries must be built on the target machine.
@@ -76,7 +102,8 @@ After `git clone`, three things are missing from the repo and must be built/copi
 - `dataset/` : Static test video (`walking.mp4`).
 
 ## 3. Core Automation Commands
-- Run pipeline (1 camera): `python deepstream_app/main.py --source <uri> --tracker [bytetrack|nvdcf]`
+- Run pipeline from backend camera list (recommended): `./scripts/start_pipeline.sh [yolo26|rtdetr] [bytetrack|nvdcf]`
+- Run pipeline (1 camera): `python deepstream_app/main.py --source <uri> --model [yolo26|rtdetr] --tracker [bytetrack|nvdcf]`
 - Run pipeline (N cameras, batched): repeat `--source` (and optional `--stream-name`) per camera.
 - Benchmark (no RTSP egress): add `--no-rtsp`.
 - Start backend: `uvicorn main:app --reload` (from `backend/`).
@@ -84,6 +111,11 @@ After `git clone`, three things are missing from the repo and must be built/copi
 
 ## 4. Key invariants (do not regress)
 - Analytics logic stays pyds-free in `analytics.py` so it remains unit-testable.
+- Crossing direction convention: IN = onto the right side of P1→P2 (screen coords,
+  y down); the UI (LineOverlay, LineEditor) and the OSD draw the green normal tick from
+  the same `(-dy, dx)` formula — keep all three in sync.
+- Crossings count only when the movement segment intersects the **drawn segment**
+  (`VirtualLine.crossing_param`), never the infinite line.
 - Heatmap grid is **windowed**: probe calls `heatmap.reset()` after each publish (frontend does max+decay; a cumulative grid saturates).
 - Crossing state is evicted only after `TrackRegistry` grace frames (survives brief occlusions); `LineCrossingTracker.prune()` caps memory.
 - Edge `AppConfig` and backend consumer share `NM_MUXER_W/H` for the coordinate space — no hardcoded resolution literals.

@@ -2,11 +2,20 @@ import axios from "axios";
 
 const api = axios.create({ baseURL: "/api" });
 
-export const fetchHourlyTraffic  = (hours = 24)  => api.get("/traffic/hourly",        { params: { hours } });
-export const fetchTimeline       = (minutes = 60) => api.get("/traffic/timeline",      { params: { minutes } });
-export const fetchDemographics   = (hours = 24)   => api.get("/demographics/summary",  { params: { hours } });
-export const fetchZones          = (hours = 24)   => api.get("/zones",                 { params: { hours } });
-export const fetchDwell          = (hours = 24, limit = 500) => api.get("/analytics/dwell", { params: { hours, limit } });
-export const fetchPeaks          = ()             => api.get("/analytics/peaks");
+export const fetchHourlyTraffic  = (params = {}) => api.get("/traffic/hourly",        { params });
+export const fetchTimeline       = (params = {}) => api.get("/traffic/timeline",      { params });
+export const fetchDemographics   = (params = {}) => api.get("/demographics/summary",  { params });
+export const fetchZones          = (params = {}) => api.get("/zones",                 { params });
+export const fetchDwell          = (params = {}) => api.get("/analytics/dwell",       { params });
+export const fetchPeaks          = (params = {}) => api.get("/analytics/peaks",       { params });
+export const fetchTrafficSummary = (params = {}) => api.get("/traffic/summary",       { params });
+export const eraseData           = (params = {}) => api.delete("/data",               { params });
+
+export const fetchCameras        = ()                        => api.get("/cameras");
+export const createCamera        = (data)                    => api.post("/cameras", data);
+export const updateCamera        = (id, data)                => api.put(`/cameras/${id}`, data);
+export const deleteCamera        = (id)                      => api.delete(`/cameras/${id}`);
+export const fetchCameraLines    = (id)                      => api.get(`/cameras/${id}/lines`);
+export const saveCameraLines     = (id, lines)               => api.put(`/cameras/${id}/lines`, lines);
 
 export default api;

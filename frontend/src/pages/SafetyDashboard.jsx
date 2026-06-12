@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { fetchCameras } from "../api/http";
 
 const GRID_ROWS = 36;
 const GRID_COLS = 64;
@@ -80,14 +81,31 @@ function Legend() {
 
 export default function SafetyDashboard({ wsMsg }) {
   const canvasRef  = useRef(null);
-  const gridRef    = useRef(null);   // live mutable grid (Float32)
+  const gridRef    = useRef(null);
   const rafRef     = useRef(null);
-  const [stats, setStats] = useState({ peak: 0, total: 0 });
+  const [stats, setStats]   = useState({ peak: 0, total: 0 });
+  const [cameras, setCameras] = useState([]);
+  const [selCam,  setSelCam]  = useState("");   // "" = all; heatmap is always global
+  const [perCam,  setPerCam]  = useState({});   // { camName: { in, out } } from WS
+
+  useEffect(() => {
+    fetchCameras().then(r => setCameras(r.data)).catch(() => {});
+  }, []);
 
   // Initialise flat Float32 grid
   useEffect(() => {
     gridRef.current = Array.from({ length: GRID_ROWS }, () => new Float32Array(GRID_COLS));
   }, []);
+
+  // Track per-camera crossing counts from WS
+  useEffect(() => {
+    if (!wsMsg || wsMsg.type !== "crossing") return;
+    const d = wsMsg.data;
+    setPerCam(prev => {
+      const cur = prev[d.stream_id] || { in: 0, out: 0 };
+      return { ...prev, [d.stream_id]: { in: cur.in + (d.direction === "in" ? 1 : 0), out: cur.out + (d.direction === "out" ? 1 : 0) } };
+    });
+  }, [wsMsg]);
 
   // Ingest heatmap WS messages
   useEffect(() => {
@@ -148,12 +166,43 @@ export default function SafetyDashboard({ wsMsg }) {
     return () => window.removeEventListener("resize", resize);
   }, []);
 
+  const displayCams = selCam ? cameras.filter(c => c.name === selCam) : cameras;
+
   return (
     <div style={styles.page}>
+      {/* Camera selector */}
+      <div style={styles.camBar}>
+        <span style={styles.camLabel}>Camera</span>
+        {[{ id: "", name: "All" }, ...cameras].map(c => (
+          <button
+            key={c.id}
+            style={{ ...styles.pill, ...(( selCam || "All") === c.name ? styles.pillActive : {}) }}
+            onClick={() => setSelCam(c.name === "All" ? "" : c.name)}
+          >
+            {c.name}
+          </button>
+        ))}
+        {/* Per-camera live crossing stats */}
+        {displayCams.length > 0 && (
+          <div style={styles.camStats}>
+            {displayCams.map(c => {
+              const n = perCam[c.name] || { in: 0, out: 0 };
+              return (
+                <span key={c.name} style={styles.camStat}>
+                  <strong style={{ color: "var(--text-pri)" }}>{c.name}</strong>
+                  <span style={{ color: "var(--success)" }}>↑{n.in}</span>
+                  <span style={{ color: "var(--danger)" }}>↓{n.out}</span>
+                </span>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       <div style={styles.header}>
         <div>
           <h1 style={styles.title}>Crowd Density Heatmap</h1>
-          <p style={styles.sub}>Real-time thermal gradient — {GRID_ROWS}×{GRID_COLS} grid · decay {DECAY}</p>
+          <p style={styles.sub}>Real-time thermal gradient — {GRID_ROWS}×{GRID_COLS} grid · decay {DECAY} · aggregated across all cameras</p>
         </div>
         <div style={styles.statRow}>
           <Stat label="Peak cell" value={stats.peak} />
@@ -183,10 +232,16 @@ const styles = {
   page: {
     display: "flex",
     flexDirection: "column",
-    height: "calc(100vh - 52px)",
+    height: "100%",
     padding: 16,
     gap: 12,
   },
+  camBar:    { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", flexShrink: 0 },
+  camLabel:  { fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginRight: 4 },
+  pill:      { background: "none", border: "1px solid var(--border)", borderRadius: 5, padding: "4px 12px", color: "var(--text-sec)", fontSize: 12, cursor: "pointer" },
+  pillActive:{ background: "var(--bg-card)", borderColor: "var(--accent)", color: "var(--text-pri)", fontWeight: 600 },
+  camStats:  { display: "flex", gap: 14, marginLeft: 8 },
+  camStat:   { display: "flex", gap: 6, alignItems: "center", fontSize: 12 },
   header: {
     display: "flex",
     justifyContent: "space-between",

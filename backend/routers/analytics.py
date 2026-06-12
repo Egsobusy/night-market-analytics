@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta, timezone
-from typing import List
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import func, text
@@ -16,27 +16,42 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _window(
+    hours: int,
+    start: Optional[datetime],
+    end: Optional[datetime],
+) -> tuple[datetime, datetime]:
+    """Resolve time window from explicit start/end or rolling hours."""
+    t_end = end if end else _now_utc()
+    t_start = start if start else (t_end - timedelta(hours=hours))
+    return t_start, t_end
+
+
 # ── Traffic ───────────────────────────────────────────────────────────────────
 
 @router.get("/traffic/hourly", response_model=List[HourlyTraffic])
 async def hourly_traffic(
     hours: int = 24,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    stream_id: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    """Line-crossing counts bucketed by hour (IN = entries, OUT = exits)."""
-    since = _now_utc() - timedelta(hours=hours)
+    t_start, t_end = _window(hours, start, end)
+    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     result = await db.execute(
-        text("""
+        text(f"""
             SELECT
                 date_trunc('hour', recorded_at)                       AS hour,
                 COALESCE(SUM(count) FILTER (WHERE direction = 'in'),  0) AS entries,
                 COALESCE(SUM(count) FILTER (WHERE direction = 'out'), 0) AS exits
             FROM zone_counts
-            WHERE recorded_at >= :since
+            WHERE recorded_at >= :start AND recorded_at <= :end
+            {stream_filter}
             GROUP BY 1
             ORDER BY 1
         """),
-        {"since": since},
+        {"start": t_start, "end": t_end, "stream_id": stream_id},
     )
     return [HourlyTraffic(hour=r.hour, entries=r.entries or 0, exits=r.exits or 0)
             for r in result.fetchall()]
@@ -45,24 +60,57 @@ async def hourly_traffic(
 @router.get("/traffic/timeline")
 async def traffic_timeline(
     minutes: int = 60,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    stream_id: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    """Per-minute IN/OUT counts for the rolling line chart."""
-    since = _now_utc() - timedelta(minutes=minutes)
+    t_start, t_end = _window(minutes // 60 or 1, start, end)
+    if not start and not end:
+        t_start = _now_utc() - timedelta(minutes=minutes)
+        t_end = _now_utc()
+    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     result = await db.execute(
-        text("""
+        text(f"""
             SELECT
                 date_trunc('minute', recorded_at)                     AS ts,
                 COALESCE(SUM(count) FILTER (WHERE direction = 'in'),  0) AS in_count,
                 COALESCE(SUM(count) FILTER (WHERE direction = 'out'), 0) AS out_count
             FROM zone_counts
-            WHERE recorded_at >= :since
+            WHERE recorded_at >= :start AND recorded_at <= :end
+            {stream_filter}
             GROUP BY 1
             ORDER BY 1
         """),
-        {"since": since},
+        {"start": t_start, "end": t_end, "stream_id": stream_id},
     )
     return [{"ts": r.ts, "in": r.in_count or 0, "out": r.out_count or 0}
+            for r in result.fetchall()]
+
+
+@router.get("/traffic/summary")
+async def traffic_summary(
+    hours: int = 24,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    db: AsyncSession = Depends(get_session),
+):
+    """Per-camera IN/OUT totals for the window — seeds the live dashboard counters."""
+    t_start, t_end = _window(hours, start, end)
+    result = await db.execute(
+        text("""
+            SELECT
+                stream_id,
+                COALESCE(SUM(count) FILTER (WHERE direction = 'in'),  0) AS in_count,
+                COALESCE(SUM(count) FILTER (WHERE direction = 'out'), 0) AS out_count
+            FROM zone_counts
+            WHERE recorded_at >= :start AND recorded_at <= :end
+            GROUP BY stream_id
+            ORDER BY stream_id
+        """),
+        {"start": t_start, "end": t_end},
+    )
+    return [{"stream_id": r.stream_id, "in": r.in_count or 0, "out": r.out_count or 0}
             for r in result.fetchall()]
 
 
@@ -71,25 +119,30 @@ async def traffic_timeline(
 @router.get("/demographics/summary", response_model=DemographicSummary)
 async def demographics_summary(
     hours: int = 24,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    stream_id: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    """Best-confidence demographic label per unique track → gender + age breakdown."""
-    since = _now_utc() - timedelta(hours=hours)
+    t_start, t_end = _window(hours, start, end)
+    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     result = await db.execute(
-        text("""
+        text(f"""
             SELECT gender, age_group, COUNT(*) AS cnt
             FROM (
                 SELECT DISTINCT ON (stream_id, track_id)
                     stream_id, track_id, gender, age_group
                 FROM demographic_records
-                WHERE event_time >= :since AND (gender IS NOT NULL OR age_group IS NOT NULL)
+                WHERE event_time >= :start AND event_time <= :end
+                  AND (gender IS NOT NULL OR age_group IS NOT NULL)
+                  {stream_filter}
                 ORDER BY stream_id, track_id, confidence DESC NULLS LAST
             ) best
             GROUP BY gender, age_group
         """),
-        {"since": since},
+        {"start": t_start, "end": t_end, "stream_id": stream_id},
     )
-    rows   = result.fetchall()
+    rows = result.fetchall()
     gender: dict[str, int] = {}
     age:    dict[str, int] = {}
     for r in rows:
@@ -105,18 +158,23 @@ async def demographics_summary(
 @router.get("/zones", response_model=List[ZoneSummary])
 async def zone_counts(
     hours: int = 24,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    stream_id: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    since = _now_utc() - timedelta(hours=hours)
+    t_start, t_end = _window(hours, start, end)
+    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     result = await db.execute(
-        text("""
+        text(f"""
             SELECT zone_id, direction, SUM(count) AS total
             FROM zone_counts
-            WHERE recorded_at >= :since
+            WHERE recorded_at >= :start AND recorded_at <= :end
+            {stream_filter}
             GROUP BY zone_id, direction
             ORDER BY zone_id, direction
         """),
-        {"since": since},
+        {"start": t_start, "end": t_end, "stream_id": stream_id},
     )
     return [ZoneSummary(zone_id=r.zone_id, direction=r.direction or "", total=r.total or 0)
             for r in result.fetchall()]
@@ -128,15 +186,15 @@ async def zone_counts(
 async def dwell_times(
     hours: int = 24,
     limit: int = 500,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    stream_id: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    """
-    Compute dwell duration per track by joining earliest entry to latest exit.
-    Joined with demographic_records for cluster labelling.
-    """
-    since = _now_utc() - timedelta(hours=hours)
+    t_start, t_end = _window(hours, start, end)
+    stream_filter = "AND te.stream_id = :stream_id" if stream_id else ""
     result = await db.execute(
-        text("""
+        text(f"""
             SELECT
                 te.track_id,
                 te.stream_id,
@@ -151,13 +209,14 @@ async def dwell_times(
                 ORDER BY confidence DESC NULLS LAST
                 LIMIT 1
             ) dr ON true
-            WHERE te.event_time >= :since
+            WHERE te.event_time >= :start AND te.event_time <= :end
+            {stream_filter}
             GROUP BY te.track_id, te.stream_id, dr.age_group, dr.gender
             HAVING MAX(te.event_time) > MIN(te.event_time)
             ORDER BY dwell_secs DESC
             LIMIT :limit
         """),
-        {"since": since, "limit": limit},
+        {"start": t_start, "end": t_end, "limit": limit, "stream_id": stream_id},
     )
     return [
         DwellPoint(
@@ -169,37 +228,28 @@ async def dwell_times(
     ]
 
 
-# ── Peak volumes radar (mock external factors) ────────────────────────────────
+# ── Peak hours (distinct tracked people per hour-of-day, last 7 days) ─────────
 
 @router.get("/analytics/peaks")
-async def peak_radar(db: AsyncSession = Depends(get_session)):
-    """
-    Returns peak crowd counts per hour-slot alongside placeholder external
-    factor scores. Replace mock values with real weather/event data.
-    """
+async def peak_hours(
+    stream_id: Optional[str] = None,
+    db: AsyncSession = Depends(get_session),
+):
+    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     result = await db.execute(
-        text("""
+        text(f"""
             SELECT
                 EXTRACT(HOUR FROM event_time)   AS hour_slot,
                 COUNT(DISTINCT track_id)         AS peak_count
             FROM tracking_events
             WHERE event_time >= NOW() - INTERVAL '7 days'
+            {stream_filter}
             GROUP BY 1
             ORDER BY 1
-        """)
+        """),
+        {"stream_id": stream_id},
     )
-    rows = result.fetchall()
-    MOCK_FACTORS = {
-        # hour: { weather_score, event_score }
-        18: (0.8, 0.5), 19: (0.7, 0.9), 20: (0.6, 1.0),
-        21: (0.5, 0.8), 22: (0.4, 0.6), 23: (0.3, 0.3),
-    }
     return [
-        {
-            "hour":          int(r.hour_slot),
-            "crowd":         int(r.peak_count),
-            "weather_score": MOCK_FACTORS.get(int(r.hour_slot), (0.5, 0.5))[0],
-            "event_score":   MOCK_FACTORS.get(int(r.hour_slot), (0.5, 0.5))[1],
-        }
-        for r in rows
+        {"hour": int(r.hour_slot), "crowd": int(r.peak_count)}
+        for r in result.fetchall()
     ]

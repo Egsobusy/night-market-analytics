@@ -17,7 +17,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from mqtt_consumer import consume
-from routers import analytics, websocket
+from routers import admin, analytics, cameras, websocket
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)-8s] %(name)s — %(message)s",
@@ -50,6 +50,8 @@ app.add_middleware(
 )
 
 app.include_router(analytics.router, prefix="/api")
+app.include_router(cameras.router, prefix="/api")
+app.include_router(admin.router, prefix="/api")
 app.include_router(websocket.router)
 
 

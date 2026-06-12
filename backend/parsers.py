@@ -89,8 +89,9 @@ def parse_analytics(
 def parse_crossing(topic: str, payload: dict) -> ZoneCountCreate:
     """Parse a night-market/events/{in,out} line-crossing message."""
     direction = "in" if topic.endswith("/in") else "out"
+    stream_id = payload.get("stream_name") or str(payload.get("source_id", "unknown"))
     return ZoneCountCreate(
-        stream_id=str(payload.get("source_id", "unknown")),
+        stream_id=str(stream_id),
         zone_id=str(payload.get("line_id", "unknown")),
         count=1,
         direction=direction,
