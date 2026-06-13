@@ -34,6 +34,40 @@ function addCrossing(counts, cls, dir) {
   return next;
 }
 
+// ── Live clock ─────────────────────────────────────────────────────────────────
+
+function useNow(intervalMs = 1000) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
+
+// Header clock — date + time
+function Clock() {
+  const now = useNow();
+  return (
+    <div style={s.clock}>
+      <span style={s.clockDate}>
+        {now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
+      </span>
+      <span style={s.clockTime}>{now.toLocaleTimeString("en-GB", { hour12: false })}</span>
+    </div>
+  );
+}
+
+// Small time badge burned over a camera video (top-right) — timestamps the feed
+function ClockBadge() {
+  const now = useNow();
+  return (
+    <span style={s.clockBadge}>
+      {now.toLocaleTimeString("en-GB", { hour12: false })}
+    </span>
+  );
+}
+
 // ── Per-class chips (compact, used in tiles + detail) ──────────────────────────
 
 function ClassChips({ counts, size = "sm" }) {
@@ -73,7 +107,7 @@ function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
         name={camera.name}
         style={s.tileVideo}
         objectFit="fill"
-        overlay={<LineOverlay lines={lines} camId={camera.name} counts={lineCounts} />}
+        overlay={<><LineOverlay lines={lines} camId={camera.name} counts={lineCounts} /><ClockBadge /></>}
       />
       <div style={s.tileBar}>
         <span style={s.tileName}>{camera.name}</span>
@@ -103,23 +137,22 @@ function StatCard({ label, value, color }) {
   );
 }
 
-function EventLog({ logs }) {
+function EventColumn({ title, color, accent, logs }) {
   const endRef = useRef(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [logs]);
   return (
-    <div style={s.log}>
-      <div style={s.logHeader}>
-        Event Log
-        <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>{logs.length}</span>
+    <div style={s.logCol}>
+      <div style={{ ...s.logHeader, color }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ ...s.logDot, background: color }} /> {title}
+        </span>
+        <span style={{ fontWeight: 700, color }}>{logs.length}</span>
       </div>
       <div style={s.logBody}>
-        {logs.length === 0 && <div style={s.logEmpty}>Waiting for events…</div>}
+        {logs.length === 0 && <div style={s.logEmpty}>None yet…</div>}
         {logs.map((e, i) => (
           <div key={i} style={s.logRow}>
             <span style={s.logTime}>{e.time}</span>
-            <span style={{ ...s.logBadge, background: e.direction === "in" ? "var(--success-soft)" : "var(--danger-soft)", color: e.direction === "in" ? "var(--success)" : "var(--danger)" }}>
-              {e.direction === "in" ? "IN" : "OUT"}
-            </span>
             <span style={{ color: "var(--text-sec)", fontSize: 11 }}>
               {CLASSES.find(c => c.id === e.cls)?.icon || ""} {e.line} · <strong style={{ color: "var(--text-pri)" }}>{e.src}</strong>
             </span>
@@ -127,6 +160,18 @@ function EventLog({ logs }) {
         ))}
         <div ref={endRef} />
       </div>
+    </div>
+  );
+}
+
+function EventLog({ logs }) {
+  const inLogs  = logs.filter(e => e.direction === "in");
+  const outLogs = logs.filter(e => e.direction === "out");
+  return (
+    <div style={s.log}>
+      <EventColumn title="IN"  color="var(--success)" logs={inLogs} />
+      <div style={s.logDivider} />
+      <EventColumn title="OUT" color="var(--danger)" logs={outLogs} />
     </div>
   );
 }
@@ -207,7 +252,7 @@ export default function LiveDashboard({ wsMsg }) {
     <PageHeader
       title="Live Cameras"
       subtitle="Real-time monitoring with person detection and line-crossing counts. Click a camera to expand."
-      actions={<Totals />}
+      actions={<><Totals /><Clock /></>}
     />
   );
 
@@ -249,6 +294,7 @@ export default function LiveDashboard({ wsMsg }) {
             ))}
           </div>
           <div style={{ flex: 1 }} />
+          <Clock />
           <Link to="/safety" style={s.backBtn}>Heatmap →</Link>
         </div>
         <div style={s.detailContent}>
@@ -257,11 +303,14 @@ export default function LiveDashboard({ wsMsg }) {
             style={s.detailVideo}
             objectFit="fill"
             overlay={
-              <LineOverlay
-                lines={camLines[selected.name] || []}
-                camId={selected.name}
-                counts={lineCountsFor(selected.name)}
-              />
+              <>
+                <LineOverlay
+                  lines={camLines[selected.name] || []}
+                  camId={selected.name}
+                  counts={lineCountsFor(selected.name)}
+                />
+                <ClockBadge />
+              </>
             }
           />
           <div style={s.detailSide}>
@@ -359,11 +408,25 @@ const s = {
   statLabel:{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-muted)", marginBottom: 4 },
   statVal:  { fontSize: 28, fontWeight: 700, fontFamily: "var(--font-mono)" },
 
-  log:      { flex: 1, display: "flex", flexDirection: "column", background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" },
-  logHeader:{ display: "flex", justifyContent: "space-between", padding: "8px 12px", borderBottom: "1px solid var(--border)", fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-sec)", flexShrink: 0 },
-  logBody:  { flex: 1, overflowY: "auto", padding: "4px 0", fontFamily: "var(--font-mono)", fontSize: 11 },
-  logEmpty: { color: "var(--text-muted)", padding: "16px 12px" },
-  logRow:   { display: "flex", alignItems: "center", gap: 8, padding: "2px 12px" },
-  logTime:  { color: "var(--text-muted)", minWidth: 68 },
-  logBadge: { borderRadius: 3, padding: "1px 5px", fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", minWidth: 24, textAlign: "center" },
+  // Event log: two side-by-side columns, IN | OUT
+  log:        { flex: 1, display: "flex", flexDirection: "row", background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden", minHeight: 0 },
+  logCol:     { flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
+  logDivider: { width: 1, background: "var(--border)", flexShrink: 0 },
+  logHeader:  { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderBottom: "1px solid var(--border)", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", flexShrink: 0 },
+  logDot:     { width: 7, height: 7, borderRadius: "50%", display: "inline-block" },
+  logBody:    { flex: 1, overflowY: "auto", padding: "4px 0", fontFamily: "var(--font-mono)", fontSize: 11, minHeight: 0 },
+  logEmpty:   { color: "var(--text-muted)", padding: "16px 10px" },
+  logRow:     { display: "flex", alignItems: "center", gap: 8, padding: "2px 10px" },
+  logTime:    { color: "var(--text-muted)", minWidth: 60, flexShrink: 0 },
+
+  // Clocks
+  clock:      { display: "flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.15, marginLeft: 4 },
+  clockDate:  { fontSize: 10, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.05em" },
+  clockTime:  { fontSize: 18, fontWeight: 700, fontFamily: "var(--font-mono)", color: "var(--text-pri)", fontVariantNumeric: "tabular-nums" },
+  clockBadge: {
+    position: "absolute", top: 8, right: 8, zIndex: 2,
+    background: "rgba(0,0,0,0.6)", borderRadius: 4, padding: "2px 7px",
+    fontSize: 11, fontWeight: 600, fontFamily: "var(--font-mono)", color: "#fff",
+    fontVariantNumeric: "tabular-nums", letterSpacing: "0.03em",
+  },
 };
