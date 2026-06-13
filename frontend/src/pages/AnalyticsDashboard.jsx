@@ -4,9 +4,9 @@ import {
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
 } from "recharts";
 import {
-import PageHeader from "../components/PageHeader";
   fetchHourlyTraffic, fetchTimeline, fetchDemographics, fetchZones, fetchCameras,
 } from "../api/http";
+import PageHeader from "../components/PageHeader";
 
 const COLORS = ["#4f8ef7", "#38a169", "#d69e2e", "#e53e3e", "#805ad5", "#dd6b20"];
 const TT = {

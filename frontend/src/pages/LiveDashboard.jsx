@@ -7,11 +7,60 @@ import PageHeader from "../components/PageHeader";
 
 const MAX_LOGS = 200;
 
+// Object classes we count, with display metadata. Order = display order.
+const CLASSES = [
+  { id: "person",     label: "People",      icon: "🚶" },
+  { id: "motorcycle", label: "Motorcycles", icon: "🏍" },
+  { id: "car",        label: "Cars",        icon: "🚗" },
+];
+
+const emptyCounts = () => ({
+  in: 0, out: 0,
+  by_class: Object.fromEntries(CLASSES.map(c => [c.id, { in: 0, out: 0 }])),
+});
+
+// Add a single crossing into a counts object (mutates a fresh copy)
+function addCrossing(counts, cls, dir) {
+  const next = {
+    in: counts.in + (dir === "in" ? 1 : 0),
+    out: counts.out + (dir === "out" ? 1 : 0),
+    by_class: { ...counts.by_class },
+  };
+  const c = next.by_class[cls] || { in: 0, out: 0 };
+  next.by_class[cls] = {
+    in: c.in + (dir === "in" ? 1 : 0),
+    out: c.out + (dir === "out" ? 1 : 0),
+  };
+  return next;
+}
+
+// ── Per-class chips (compact, used in tiles + detail) ──────────────────────────
+
+function ClassChips({ counts, size = "sm" }) {
+  const bc = counts?.by_class || {};
+  const big = size === "lg";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: big ? 8 : 3 }}>
+      {CLASSES.map(c => {
+        const v = bc[c.id] || { in: 0, out: 0 };
+        return (
+          <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: big ? 13 : 11 }}>
+            <span style={{ width: big ? 18 : 14 }}>{c.icon}</span>
+            {big && <span style={{ flex: 1, color: "var(--text-sec)" }}>{c.label}</span>}
+            <span style={{ color: "var(--success)", fontFamily: "var(--font-mono)" }}>↓{v.in}</span>
+            <span style={{ color: "var(--danger)",  fontFamily: "var(--font-mono)" }}>↑{v.out}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 // ── CameraTile ────────────────────────────────────────────────────────────────
 
 function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
   const [hover, setHover] = useState(false);
-  const n = counts || { in: 0, out: 0 };
+  const n = counts || emptyCounts();
 
   return (
     <div
@@ -28,11 +77,7 @@ function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
       />
       <div style={s.tileBar}>
         <span style={s.tileName}>{camera.name}</span>
-        <div style={s.tileCounts}>
-          <span style={{ color: "var(--success)", fontSize: 11 }}>↑{n.in}</span>
-          <span style={{ color: "var(--danger)", fontSize: 11 }}>↓{n.out}</span>
-          <span style={{ color: "var(--accent)", fontSize: 11 }}>={n.in - n.out}</span>
-        </div>
+        <ClassChips counts={n} />
       </div>
     </div>
   );
@@ -76,7 +121,7 @@ function EventLog({ logs }) {
               {e.direction === "in" ? "IN" : "OUT"}
             </span>
             <span style={{ color: "var(--text-sec)", fontSize: 11 }}>
-              {e.line} · <strong style={{ color: "var(--text-pri)" }}>{e.src}</strong>
+              {CLASSES.find(c => c.id === e.cls)?.icon || ""} {e.line} · <strong style={{ color: "var(--text-pri)" }}>{e.src}</strong>
             </span>
           </div>
         ))}
@@ -109,7 +154,14 @@ export default function LiveDashboard({ wsMsg }) {
     }).catch(() => {});
     fetchTrafficSummary({ hours: 24 }).then(r => {
       const seeded = {};
-      r.data.forEach(row => { seeded[row.stream_id] = { in: row.in, out: row.out }; });
+      r.data.forEach(row => {
+        const base = emptyCounts();
+        base.in = row.in; base.out = row.out;
+        Object.entries(row.by_class || {}).forEach(([cls, v]) => {
+          base.by_class[cls] = { in: v.in, out: v.out };
+        });
+        seeded[row.stream_id] = base;
+      });
       setPerCam(seeded);
     }).catch(() => {});
   }, []);
@@ -117,17 +169,17 @@ export default function LiveDashboard({ wsMsg }) {
   useEffect(() => {
     if (!wsMsg || wsMsg.type !== "crossing") return;
     const d = wsMsg.data;
+    const cls = d.class || "person";
     const ts = new Date().toLocaleTimeString("en-US", { hour12: false });
-    const entry = { time: ts, direction: d.direction, line: d.line_id, src: d.stream_id };
+    const entry = { time: ts, direction: d.direction, line: d.line_id, src: d.stream_id, cls };
     setLogs(prev => { const next = [...prev, entry]; return next.length > MAX_LOGS ? next.slice(-MAX_LOGS) : next; });
-    setPerCam(prev => {
-      const cur = prev[d.stream_id] || { in: 0, out: 0 };
-      return { ...prev, [d.stream_id]: { in: cur.in + (d.direction === "in" ? 1 : 0), out: cur.out + (d.direction === "out" ? 1 : 0) } };
-    });
+    setPerCam(prev => ({
+      ...prev,
+      [d.stream_id]: addCrossing(prev[d.stream_id] || emptyCounts(), cls, d.direction),
+    }));
     setPerLine(prev => {
       const key = `${d.stream_id}:${d.line_id}`;
-      const cur = prev[key] || { in: 0, out: 0 };
-      return { ...prev, [key]: { in: cur.in + (d.direction === "in" ? 1 : 0), out: cur.out + (d.direction === "out" ? 1 : 0) } };
+      return { ...prev, [key]: addCrossing(prev[key] || emptyCounts(), cls, d.direction) };
     });
   }, [wsMsg]);
 
@@ -178,7 +230,7 @@ export default function LiveDashboard({ wsMsg }) {
   // ── Detail view ─────────────────────────────────────────────────────────────
   if (selected) {
     const camLogs   = logs.filter(l => l.src === selected.name);
-    const camCounts = perCam[selected.name] || { in: 0, out: 0 };
+    const camCounts = perCam[selected.name] || emptyCounts();
     return (
       <div style={{ ...s.page, overflow: "hidden" }}>
         <div style={s.detailHeader}>
@@ -217,6 +269,10 @@ export default function LiveDashboard({ wsMsg }) {
               <StatCard label="IN"  value={camCounts.in}              color="var(--success)" />
               <StatCard label="OUT" value={camCounts.out}             color="var(--danger)"  />
               <StatCard label="Net" value={camCounts.in - camCounts.out} color="var(--accent)"  />
+            </div>
+            <div className="card" style={s.byClassCard}>
+              <div style={s.byClassTitle}>By type · ↓ in  ↑ out</div>
+              <ClassChips counts={camCounts} size="lg" />
             </div>
             <EventLog logs={camLogs} />
           </div>
@@ -275,6 +331,8 @@ const s = {
   },
   tileName:   { fontSize: 13, fontWeight: 600, color: "var(--text-pri)" },
   tileCounts: { display: "flex", gap: 10 },
+  byClassCard: { padding: "12px 14px", flexShrink: 0 },
+  byClassTitle: { fontSize: 10, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-muted)", marginBottom: 10 },
 
   empty:      { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10 },
   emptyTitle: { fontSize: 16, fontWeight: 600, color: "var(--text-sec)" },

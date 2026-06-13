@@ -95,23 +95,30 @@ async def traffic_summary(
     end: Optional[datetime] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    """Per-camera IN/OUT totals for the window — seeds the live dashboard counters."""
+    """Per-camera IN/OUT totals (with per-class breakdown) for the window —
+    seeds the live dashboard counters so they survive a page reload."""
     t_start, t_end = _window(hours, start, end)
     result = await db.execute(
         text("""
             SELECT
                 stream_id,
+                COALESCE(obj_class, 'person')                          AS obj_class,
                 COALESCE(SUM(count) FILTER (WHERE direction = 'in'),  0) AS in_count,
                 COALESCE(SUM(count) FILTER (WHERE direction = 'out'), 0) AS out_count
             FROM zone_counts
             WHERE recorded_at >= :start AND recorded_at <= :end
-            GROUP BY stream_id
+            GROUP BY stream_id, COALESCE(obj_class, 'person')
             ORDER BY stream_id
         """),
         {"start": t_start, "end": t_end},
     )
-    return [{"stream_id": r.stream_id, "in": r.in_count or 0, "out": r.out_count or 0}
-            for r in result.fetchall()]
+    per_cam: dict[str, dict] = {}
+    for r in result.fetchall():
+        cam = per_cam.setdefault(r.stream_id, {"stream_id": r.stream_id, "in": 0, "out": 0, "by_class": {}})
+        cam["in"]  += r.in_count or 0
+        cam["out"] += r.out_count or 0
+        cam["by_class"][r.obj_class] = {"in": r.in_count or 0, "out": r.out_count or 0}
+    return list(per_cam.values())
 
 
 # ── Demographics ──────────────────────────────────────────────────────────────

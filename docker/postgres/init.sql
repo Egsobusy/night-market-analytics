@@ -46,7 +46,9 @@ CREATE TABLE IF NOT EXISTS zone_counts (
     zone_id     VARCHAR(64)  NOT NULL,
     count       INTEGER      NOT NULL DEFAULT 0,
     -- 'in' | 'out'
-    direction   VARCHAR(8)
+    direction   VARCHAR(8),
+    -- 'person' | 'car' | 'motorcycle'
+    obj_class   VARCHAR(16)
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────

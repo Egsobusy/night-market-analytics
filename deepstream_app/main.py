@@ -91,6 +91,9 @@ TRACKER_LIB = f"{DS_LIB}/libnvds_nvmultiobjecttracker.so"
 SGIE_ENGINE = "/app/models/sgie/model.engine"
 RTSP_SERVER_PORT = "8556"  # DeepStream-internal RTSP server; MediaMTX pulls from here
 
+# Finetuned model class ids → readable names (yolo26m + rtdetr share this mapping).
+CLASS_NAMES = {0: "car", 1: "motorcycle", 2: "person"}
+
 
 # =============================================================================
 # MQTT publisher (paho) — analytics telemetry (crossing events + heatmap)
@@ -162,75 +165,6 @@ class MQTTPublisher:
 
 
 # =============================================================================
-# OSD overlay — draw counting lines + IN/OUT tallies into the video itself
-# =============================================================================
-
-def _draw_lines_overlay(
-    batch_meta,
-    frame_meta,
-    lines: List[VirtualLine],
-    counts: Dict[str, Dict[str, int]],
-    muxer_w: int,
-    muxer_h: int,
-) -> None:
-    """Attach display meta so nvdsosd burns the lines into the egress video.
-
-    Per line: the segment itself, a short normal tick at the midpoint showing
-    the IN direction, and a text label "<id>  IN n | OUT n".
-    """
-    if not lines:
-        return
-
-    display_meta = None
-    used_lines = used_texts = 0
-
-    for vline in lines:
-        # A display meta holds max 16 line/text params; each counting line
-        # needs 2 line params + 1 text, so start a fresh meta when near full.
-        if display_meta is None or used_lines > 13 or used_texts > 14:
-            display_meta = pyds.nvds_acquire_display_meta_from_pool(batch_meta)
-            display_meta.num_lines = 0
-            display_meta.num_labels = 0
-            pyds.nvds_add_display_meta_to_frame(frame_meta, display_meta)
-            used_lines = used_texts = 0
-
-        x1, y1 = vline.p1[0] * muxer_w, vline.p1[1] * muxer_h
-        x2, y2 = vline.p2[0] * muxer_w, vline.p2[1] * muxer_h
-
-        seg = display_meta.line_params[used_lines]
-        seg.x1, seg.y1, seg.x2, seg.y2 = int(x1), int(y1), int(x2), int(y2)
-        seg.line_width = 3
-        seg.line_color.set(0.31, 0.56, 0.97, 1.0)   # #4f8ef7
-        used_lines += 1
-
-        # Normal (-dy, dx) points to the IN side (positive cross-product side).
-        dx, dy = x2 - x1, y2 - y1
-        length = max((dx * dx + dy * dy) ** 0.5, 1e-6)
-        nx, ny = -dy / length, dx / length
-        mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
-        tick = display_meta.line_params[used_lines]
-        tick.x1, tick.y1 = int(mx), int(my)
-        tick.x2, tick.y2 = int(mx + nx * 40), int(my + ny * 40)
-        tick.line_width = 3
-        tick.line_color.set(0.22, 0.63, 0.41, 1.0)  # green — IN direction
-        used_lines += 1
-        display_meta.num_lines = used_lines
-
-        c = counts.get(vline.line_id, {"in": 0, "out": 0})
-        label = display_meta.text_params[used_texts]
-        label.display_text = f"{vline.line_id}  IN {c['in']} | OUT {c['out']}"
-        label.x_offset = max(0, min(int(mx) + 8, muxer_w - 280))
-        label.y_offset = max(0, min(int(my) - 34, muxer_h - 30))
-        label.font_params.font_name = "Sans"
-        label.font_params.font_size = 14
-        label.font_params.font_color.set(1.0, 1.0, 1.0, 1.0)
-        label.set_bg_clr = 1
-        label.text_bg_clr.set(0.0, 0.0, 0.0, 0.55)
-        used_texts += 1
-        display_meta.num_labels = used_texts
-
-
-# =============================================================================
 # GStreamer pad probe — reads batched metadata, drives analytics
 # =============================================================================
 
@@ -255,6 +189,7 @@ def make_analytics_probe(
         return _names[src_id] if src_id < len(_names) else f"src_{src_id}"
 
     state = {"batch_idx": 0}
+    class_hist: Dict[str, int] = {}
 
     def _probe(pad, info, _user_data) -> Gst.PadProbeReturn:
         buf = info.get_buffer()
@@ -308,10 +243,12 @@ def make_analytics_probe(
                 norm_x = min(1.0, max(0.0, cx / frame_w))
                 norm_y = min(1.0, max(0.0, cy / frame_h))
                 track_id = obj.object_id
+                obj_class = CLASS_NAMES.get(obj.class_id, f"class{obj.class_id}")
+                class_hist[obj_class] = class_hist.get(obj_class, 0) + 1
 
                 heatmap.update(norm_x, norm_y)
                 crossing_events.extend(
-                    crossing.update(src_id, track_id, norm_x, norm_y, batch_idx)
+                    crossing.update(src_id, track_id, norm_x, norm_y, batch_idx, obj_class)
                 )
                 registry.mark_seen(src_id, track_id, batch_idx)
 
@@ -332,12 +269,11 @@ def make_analytics_probe(
                 except StopIteration:
                     break
 
-            # Burn counting lines + IN/OUT tallies into the egress video
-            _draw_lines_overlay(
-                batch_meta, frame_meta,
-                crossing.lines_for(src_id), crossing.counts_for(src_id),
-                cfg.muxer_w, cfg.muxer_h,
-            )
+            # NOTE: counting lines + IN/OUT tallies are drawn by the frontend as
+            # a crisp SVG overlay (components/LineOverlay.jsx). We deliberately do
+            # NOT also burn them into the video here — two overlapping renders of
+            # the same line looked like a ghost/duplicate. nvdsosd still draws the
+            # detection bounding boxes.
 
             try:
                 l_frame = l_frame.next
@@ -355,8 +291,9 @@ def make_analytics_probe(
             evt["stream_name"] = _name(evt["source_id"])
             mqtt_pub.publish(f"{cfg.topic_prefix}/events/{evt['direction']}", evt, qos=1)
             log.info(
-                "crossing | line=%-16s dir=%-3s track=%d src=%s",
-                evt["line_id"], evt["direction"], evt["track_id"], evt["stream_name"],
+                "crossing | line=%-16s dir=%-3s class=%-10s track=%d src=%s",
+                evt["line_id"], evt["direction"], evt.get("class", "?"),
+                evt["track_id"], evt["stream_name"],
             )
 
         # ── Publish per-camera heatmap snapshots, then RESET each window ────
@@ -399,12 +336,14 @@ def make_analytics_probe(
         stats.record(frames=n_frames, objects=n_objects, crossings=len(crossing_events))
         snap = stats.maybe_emit()
         if snap is not None:
+            hist = " ".join(f"{k}={v}" for k, v in sorted(class_hist.items())) or "none"
             log.info(
                 "stats | fps=%.1f frames=%d obj/frame=%.2f crossings=%d "
-                "tracks=%d state=%d",
+                "tracks=%d state=%d | detections: %s",
                 snap["fps"], snap["frames"], snap["avg_objects_per_frame"],
-                snap["crossings"], len(registry), len(crossing),
+                snap["crossings"], len(registry), len(crossing), hist,
             )
+            class_hist.clear()
 
         return Gst.PadProbeReturn.OK
 
@@ -524,10 +463,16 @@ def _build_egress_branch(
         raise RuntimeError(f"demux.src_{index} → q-out-{index} link failed")
     _link(q, conv, osd)
 
-    # Leaky queue between OSD and encoder — isolates the RTSP egress chain from
-    # the analytics path so backpressure from the encoder can't stall the probe.
+    # Queue between OSD and encoder — isolates the RTSP egress chain from the
+    # analytics path so encoder backpressure can't stall the probe. A slightly
+    # deeper buffer (limited by count only) absorbs transient encode bursts so
+    # motion stays smooth instead of dropping frames (which looks like the
+    # bounding box lagging the object). leaky=2 still drops the OLDEST frame if
+    # it ever truly backs up, so latency can't grow unbounded.
     q_enc = _elem(pipeline, "queue", f"q-enc-{index}")
-    q_enc.set_property("max-size-buffers", 5)
+    q_enc.set_property("max-size-buffers", 12)
+    q_enc.set_property("max-size-time", 0)
+    q_enc.set_property("max-size-bytes", 0)
     q_enc.set_property("leaky", 2)
     _link(osd, q_enc)
 

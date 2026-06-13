@@ -46,17 +46,22 @@ custom-lib-path=/app/nvdsinfer_custom/libnvdsinfer_custom_impl_Yolo26.so
 # DETR is NMS-free by construction.
 cluster-mode=4
 
-# class 0 = car, 1 = motorcycle → excluded entirely.
-filter-out-class-ids=0;1
+# All three classes detected, tracked and counted (car, motorcycle, person).
 
 ################################################################################
 #  Per-class thresholds (0=car, 1=motorcycle, 2=person)
 ################################################################################
 
 [class-attrs-all]
-pre-cluster-threshold=1.1
+pre-cluster-threshold=0.40
 nms-iou-threshold=0.45
 topk=300
+
+[class-attrs-0]
+pre-cluster-threshold=0.45
+
+[class-attrs-1]
+pre-cluster-threshold=0.45
 
 [class-attrs-2]
 pre-cluster-threshold=0.40

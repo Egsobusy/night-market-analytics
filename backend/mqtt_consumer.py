@@ -103,10 +103,12 @@ async def _dispatch(topic: str, payload: dict) -> None:
             "line_id": zone.zone_id,
             "direction": zone.direction,
             "stream_id": zone.stream_id,
+            "class": zone.obj_class or "person",
             "timestamp": payload.get("timestamp"),
         })
-        log.info("crossing | %-3s line=%-16s src=%s",
-                 (zone.direction or "").upper(), zone.zone_id, zone.stream_id)
+        log.info("crossing | %-3s line=%-16s class=%-10s src=%s",
+                 (zone.direction or "").upper(), zone.zone_id,
+                 zone.obj_class or "?", zone.stream_id)
 
     elif topic == f"{TOPIC_PREFIX}/heatmap":
         # Per-camera grids: the frontend filters by stream_id and overlays the

@@ -64,26 +64,35 @@ custom-lib-path=/app/nvdsinfer_custom/libnvdsinfer_custom_impl_Yolo26.so
 # cluster-mode=4: no clustering — the one-to-one head is already NMS-free.
 cluster-mode=4
 
-# Analytics counts every detected object; only people should cross the lines.
-# class 0 = car, 1 = motorcycle → excluded entirely.
-filter-out-class-ids=0;1
+# All three classes are now detected, tracked and counted (car, motorcycle,
+# person) — no filter-out-class-ids. Per-class IN/OUT is tallied per line.
 
 ################################################################################
 #  Per-class thresholds (finetuned classes: 0=car, 1=motorcycle, 2=person)
 ################################################################################
 
 [class-attrs-all]
-# Unreachable threshold suppresses every class not explicitly overridden below.
-pre-cluster-threshold=1.1
+# Default for every class: detect at 0.35 confidence.
+pre-cluster-threshold=0.35
 nms-iou-threshold=0.45
 topk=300
+
+# ── Class 0: car ──────────────────────────────────────────────────────────────
+[class-attrs-0]
+pre-cluster-threshold=0.40
+detected-min-w=24
+detected-min-h=24
+
+# ── Class 1: motorcycle ───────────────────────────────────────────────────────
+[class-attrs-1]
+pre-cluster-threshold=0.40
+detected-min-w=20
+detected-min-h=20
 
 # ── Class 2: person ───────────────────────────────────────────────────────────
 #   0.25–0.30 = high recall (dense crowd)   0.40–0.50 = high precision
 [class-attrs-2]
 pre-cluster-threshold=0.30
-nms-iou-threshold=0.45
-topk=200
 detected-min-w=10
 detected-min-h=20
 detected-max-w=1800

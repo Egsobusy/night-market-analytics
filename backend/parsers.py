@@ -95,4 +95,5 @@ def parse_crossing(topic: str, payload: dict) -> ZoneCountCreate:
         zone_id=str(payload.get("line_id", "unknown")),
         count=1,
         direction=direction,
+        obj_class=payload.get("class"),
     )

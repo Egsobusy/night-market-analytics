@@ -30,6 +30,7 @@ class ZoneCountCreate(BaseModel):
     zone_id:   str
     count:     int = 1
     direction: Optional[str] = None
+    obj_class: Optional[str] = None
 
 
 # ── Outbound (API responses) ──────────────────────────────────────────────────
