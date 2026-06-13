@@ -1,6 +1,5 @@
 import { NavLink } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import useTheme, { THEMES } from "../hooks/useTheme";
 
 // Nav groups — minRole controls visibility
 const NAV = [
@@ -37,7 +36,6 @@ const ROLE_STYLE = {
 
 export default function Sidebar({ wsStatus }) {
   const { session, logout, hasAccess } = useAuth();
-  const [theme, setTheme] = useTheme();
   const role = ROLE_STYLE[session?.role] || ROLE_STYLE.user;
   const wsDot = wsStatus === "open" ? "var(--success)" : wsStatus === "reconnecting" ? "var(--warning)" : "var(--danger)";
   const wsLabel = wsStatus === "open" ? "Connected" : wsStatus === "reconnecting" ? "Reconnecting" : "Disconnected";
@@ -96,30 +94,8 @@ export default function Sidebar({ wsStatus }) {
       {/* Spacer */}
       <div style={{ flex: 1 }} />
 
-      {/* Bottom: theme switcher + WS status + role + logout */}
+      {/* Bottom: WS status + role + logout */}
       <div style={s.bottom}>
-        {/* Theme switcher */}
-        <div style={s.themeRow}>
-          <span style={s.themeLabel}>Theme</span>
-          <div style={s.themeSwatches}>
-            {THEMES.map(t => (
-              <button
-                key={t.id}
-                title={t.label}
-                onClick={() => setTheme(t.id)}
-                style={{
-                  ...s.swatch,
-                  background: t.swatch,
-                  outline: theme === t.id ? "2px solid var(--text-pri)" : "2px solid transparent",
-                  outlineOffset: 1,
-                }}
-              />
-            ))}
-          </div>
-        </div>
-
-        <div style={s.divider} />
-
         {/* WS status */}
         <div style={s.wsRow}>
           <span style={{ ...s.wsDot, background: wsDot }} />
@@ -280,10 +256,6 @@ const s = {
   },
   linkIcon: { display: "flex", alignItems: "center", transition: "color 0.12s" },
   bottom: { padding: "0 14px", display: "flex", flexDirection: "column", gap: 10 },
-  themeRow: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  themeLabel: { fontSize: 11, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", fontWeight: 600 },
-  themeSwatches: { display: "flex", gap: 7 },
-  swatch: { width: 16, height: 16, borderRadius: "50%", border: "none", cursor: "pointer", padding: 0, flexShrink: 0 },
   wsRow: { display: "flex", alignItems: "center", gap: 8 },
   wsDot: { width: 8, height: 8, borderRadius: "50%", flexShrink: 0 },
   wsLabel: { fontSize: 12, color: "var(--text-muted)" },
