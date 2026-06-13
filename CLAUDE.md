@@ -32,10 +32,21 @@ backend API: :8000. Model/tracker via env: `NM_MODEL=yolo26|rtdetr`,
 `NM_TRACKER=bytetrack|nvdcf` (then `docker compose up -d deepstream`).
 
 **Adding/changing cameras**: edit in the UI (Cameras page), then
-`docker compose restart deepstream`. MediaMTX uses a wildcard path (pulls
-`rtsp://deepstream:8556/<name>` on demand) so any camera name streams without
-config changes. Engines are built with max batch 8 → up to 8 cameras; beyond
-that rebuild with a larger `--maxShapes`.
+`docker compose restart deepstream`. MediaMTX pulls `cam0–cam3` **eagerly** (no
+sourceOnDemand — on-demand was flaky when all four players connected at once) so
+they're always ready; a wildcard path pulls any *additional* camera name on
+demand. Engines are built with max batch 8 → up to 8 cameras; beyond that
+rebuild with a larger `--maxShapes`.
+
+**Per-camera proof toggle**: each camera has a `capture` flag (Cameras page
+"Proof" column, hot-reloads on the edge within 5 s — no restart). The capture
+RGBA converter is only built when ≥1 camera has capture on at startup; adding
+the converter for a camera that started with capture off needs a restart.
+
+**Demo Test board**: the camera detail view has a ▶ Test button that opens a
+zeroed live board (IN/OUT/Net + split event log) counting only crossings after
+it starts — purely frontend, for demoing counting correctness without the
+persisted 24 h totals.
 
 **Heatmaps are per camera** (`night-market/heatmap` carries `stream_id`; one
 `HeatmapAccumulator` per source). A single global grid mixing all cameras'

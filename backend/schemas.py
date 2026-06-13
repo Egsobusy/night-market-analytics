@@ -114,6 +114,7 @@ class CameraCreate(BaseModel):
     name:       str
     uri:        str
     enabled:    bool = True
+    capture:    bool = True
     sort_order: int  = 0
 
 
@@ -121,6 +122,7 @@ class CameraUpdate(BaseModel):
     name:       Optional[str]  = None
     uri:        Optional[str]  = None
     enabled:    Optional[bool] = None
+    capture:    Optional[bool] = None
     sort_order: Optional[int]  = None
 
 
@@ -132,6 +134,7 @@ class CameraOut(BaseModel):
     uri:        str
     type:       str
     enabled:    bool
+    capture:    bool = True
     sort_order: int
     created_at: datetime
     lines:      List[CameraLineOut] = []

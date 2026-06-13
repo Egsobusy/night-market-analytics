@@ -220,6 +220,7 @@ def make_analytics_probe(
     stats: StatsCollector,
     stream_names: List[str] | None = None,
     capture_store: "CaptureStore | None" = None,
+    capture_streams: "set | None" = None,
 ):
     """Factory → BUFFER pad-probe callback attached to the batched buffer.
 
@@ -235,6 +236,7 @@ def make_analytics_probe(
     state = {"batch_idx": 0}
     class_hist: Dict[str, int] = {}
     capture_off = {"v": capture_store is None}   # disables itself if surface unmappable
+    _capture_streams = capture_streams if capture_streams is not None else set()
 
     def _probe(pad, info, _user_data) -> Gst.PadProbeReturn:
         buf = info.get_buffer()
@@ -316,7 +318,9 @@ def make_analytics_probe(
                 registry.mark_seen(src_id, track_id, batch_idx)
 
                 # Proof snapshot: capture this object's crop at the crossing frame
-                if events and not capture_off["v"] and capture_store.ready(stream_name):
+                # (only for cameras with capture enabled).
+                if (events and not capture_off["v"] and stream_name in _capture_streams
+                        and capture_store.ready(stream_name)):
                     snap = _capture_event(
                         events[0], rect, _frame_bgr(), crossing.lines_for(src_id),
                         cfg, capture_store, stream_name, track_id,
@@ -578,7 +582,7 @@ def _build_egress_branch(
     _link(q_enc, conv_enc, encoder, rtppay, udpsink)
 
 
-def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
+def build_pipeline(args, cfg: AppConfig, probe_fn, capture_active: bool = False) -> tuple:
     sources: List[str] = args.source
     n = len(sources)
     stream_names = _resolve_stream_names(args.stream_name, n)
@@ -633,7 +637,7 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
     #    pixels via pyds.get_nvds_buf_surface for proof snapshots. Only added
     #    when capture is enabled; otherwise the probe sits on q-analytics (NV12).
     tail = q_analytics
-    if cfg.capture_enabled:
+    if capture_active:
         cap_conv = _elem(p, "nvvideoconvert", "capture-conv")
         cap_conv.set_property("nvbuf-memory-type", 3)   # 3 = NVBUF_MEM_CUDA_UNIFIED (host-accessible)
         cap_caps = _elem(p, "capsfilter", "capture-caps")
@@ -825,22 +829,35 @@ def main() -> None:
     mqtt_pub = MQTTPublisher(cfg.mqtt_host, cfg.mqtt_port)
     mqtt_pub.connect()
 
+    # Per-camera proof capture: only cameras with capture=true store snapshots.
+    # In --source mode (no backend) every camera captures by default.
+    capture_streams: set = set()
+    if args.from_backend:
+        capture_streams = {c["name"] for c in cameras_data if c.get("capture", True)}
+    else:
+        capture_streams = set(stream_names)
+
     capture_store = None
-    if cfg.capture_enabled:
+    capture_active = cfg.capture_enabled and bool(capture_streams)
+    if capture_active:
         capture_store = CaptureStore(
             cfg.capture_dir,
             max_per_cam=cfg.capture_max_per_cam,
             min_interval_s=cfg.capture_min_interval_s,
         )
-        log.info("Crossing snapshots → %s (≤%d/cam, ≥%.2fs apart)",
-                 cfg.capture_dir, cfg.capture_max_per_cam, cfg.capture_min_interval_s)
+        log.info("Crossing snapshots → %s for %s (≤%d/cam, ≥%.2fs apart)",
+                 cfg.capture_dir, sorted(capture_streams),
+                 cfg.capture_max_per_cam, cfg.capture_min_interval_s)
+    elif cfg.capture_enabled:
+        log.info("Crossing snapshots disabled — no camera has capture enabled")
 
     probe_fn = make_analytics_probe(
-        cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names, capture_store,
+        cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names,
+        capture_store, capture_streams,
     )
 
     try:
-        pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn)
+        pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn, capture_active)
     except RuntimeError as exc:
         log.error("Pipeline build failed: %s", exc)
         mqtt_pub.disconnect()
@@ -888,6 +905,14 @@ def main() -> None:
                     crossing.set_lines(new_map)
                     _last_lines_hash["h"] = h
                     log.info("Lines hot-reloaded: %s", {k: [l.line_id for l in v] for k, v in new_map.items()})
+                # Per-camera capture toggle hot-reload (mutate the set in place so
+                # the probe closure sees it). Adding the converter for a camera
+                # that started with capture off still needs a restart.
+                new_cap = {c["name"] for c in cameras_data if c.get("capture", True)}
+                if new_cap != capture_streams:
+                    capture_streams.clear()
+                    capture_streams.update(new_cap)
+                    log.info("Capture cameras hot-reloaded: %s", sorted(capture_streams))
             except Exception as exc:
                 log.warning("Lines poll failed: %s", exc)
             return True  # keep GLib timer running

@@ -185,6 +185,10 @@ export default function LiveDashboard({ wsMsg }) {
   const [logs, setLogs]         = useState([]);
   const [perCam, setPerCam]     = useState({});
   const [perLine, setPerLine]   = useState({});   // { "cam:line": {in, out} }
+  // Demo test session — a zeroed board that counts live from the moment it starts
+  const [test, setTest]         = useState({ active: false, cam: null, since: 0, counts: emptyCounts(), logs: [] });
+  const testRef = useRef(test);    testRef.current = test;
+  const selectedRef = useRef(selected); selectedRef.current = selected;
 
   // Load cameras + their lines; seed today's totals from the database so the
   // counters survive page reloads instead of starting at zero.
@@ -226,7 +230,20 @@ export default function LiveDashboard({ wsMsg }) {
       const key = `${d.stream_id}:${d.line_id}`;
       return { ...prev, [key]: addCrossing(prev[key] || emptyCounts(), cls, d.direction) };
     });
+    // Demo test session — accumulate only for the camera under test, live
+    const t = testRef.current;
+    if (t.active && t.cam === d.stream_id) {
+      setTest(prev => ({
+        ...prev,
+        counts: addCrossing(prev.counts, cls, d.direction),
+        logs: [...prev.logs, entry].slice(-MAX_LOGS),
+      }));
+    }
   }, [wsMsg]);
+
+  const startTest = (camName) =>
+    setTest({ active: true, cam: camName, since: Date.now(), counts: emptyCounts(), logs: [] });
+  const stopTest = () => setTest(t => ({ ...t, active: false }));
 
   // {line_id: {in, out}} for one camera — feeds the per-line overlay labels
   const lineCountsFor = (camName) => {
@@ -274,8 +291,10 @@ export default function LiveDashboard({ wsMsg }) {
 
   // ── Detail view ─────────────────────────────────────────────────────────────
   if (selected) {
-    const camLogs   = logs.filter(l => l.src === selected.name);
-    const camCounts = perCam[selected.name] || emptyCounts();
+    // In test mode the board is the live zeroed session; otherwise today's totals.
+    const testing  = test.active && test.cam === selected.name;
+    const board    = testing ? test.counts : (perCam[selected.name] || emptyCounts());
+    const boardLogs = testing ? test.logs : logs.filter(l => l.src === selected.name);
     return (
       <div style={{ ...s.page, overflow: "hidden" }}>
         <div style={s.detailHeader}>
@@ -294,6 +313,11 @@ export default function LiveDashboard({ wsMsg }) {
             ))}
           </div>
           <div style={{ flex: 1 }} />
+          {testing ? (
+            <button style={{ ...s.backBtn, ...s.testStop }} onClick={stopTest}>■ Stop Test</button>
+          ) : (
+            <button style={{ ...s.backBtn, ...s.testStart }} onClick={() => startTest(selected.name)}>▶ Test</button>
+          )}
           <Clock />
           <Link to="/safety" style={s.backBtn}>Heatmap →</Link>
         </div>
@@ -314,16 +338,22 @@ export default function LiveDashboard({ wsMsg }) {
             }
           />
           <div style={s.detailSide}>
+            {testing && (
+              <div style={s.testBanner}>
+                <span><strong>DEMO TEST</strong> · counting from zero</span>
+                <span style={s.testSince}>started {new Date(test.since).toLocaleTimeString("en-GB", { hour12: false })}</span>
+              </div>
+            )}
             <div style={s.statRow}>
-              <StatCard label="IN"  value={camCounts.in}              color="var(--success)" />
-              <StatCard label="OUT" value={camCounts.out}             color="var(--danger)"  />
-              <StatCard label="Net" value={camCounts.in - camCounts.out} color="var(--accent)"  />
+              <StatCard label="IN"  value={board.in}              color="var(--success)" />
+              <StatCard label="OUT" value={board.out}             color="var(--danger)"  />
+              <StatCard label="Net" value={board.in - board.out}  color="var(--accent)"  />
             </div>
             <div className="card" style={s.byClassCard}>
               <div style={s.byClassTitle}>By type · ↓ in  ↑ out</div>
-              <ClassChips counts={camCounts} size="lg" />
+              <ClassChips counts={board} size="lg" />
             </div>
-            <EventLog logs={camLogs} />
+            <EventLog logs={boardLogs} />
           </div>
         </div>
       </div>
@@ -429,4 +459,15 @@ const s = {
     fontSize: 11, fontWeight: 600, fontFamily: "var(--font-mono)", color: "#fff",
     fontVariantNumeric: "tabular-nums", letterSpacing: "0.03em",
   },
+
+  // Demo test
+  testStart: { borderColor: "var(--accent)", color: "var(--accent)", fontWeight: 600 },
+  testStop:  { borderColor: "var(--warning)", color: "var(--warning)", fontWeight: 600, background: "var(--warning-soft)" },
+  testBanner: {
+    display: "flex", justifyContent: "space-between", alignItems: "center",
+    background: "var(--warning-soft)", border: "1px solid var(--warning)",
+    borderRadius: "var(--radius-sm)", padding: "7px 12px", fontSize: 12,
+    color: "var(--warning)", flexShrink: 0,
+  },
+  testSince: { fontSize: 11, fontFamily: "var(--font-mono)", opacity: 0.85 },
 };
