@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { fetchSnapshots, fetchCameras } from "../api/http";
+import { fetchSnapshots, fetchCameras, deleteSnapshot, clearSnapshots } from "../api/http";
 import PageHeader from "../components/PageHeader";
 
 const CLASS_META = {
@@ -70,12 +70,40 @@ export default function CapturesPage({ wsMsg }) {
     setShots(prev => [shot, ...prev].slice(0, 240));
   }, [wsMsg, cam, cls, dir]);
 
+  // Delete one snapshot (id may be a real DB id or a "live-…" placeholder).
+  const removeOne = async (shot, e) => {
+    e.stopPropagation();
+    setShots(prev => prev.filter(x => x.id !== shot.id));
+    seen.current.delete(shot.image_path);
+    if (typeof shot.id === "number") await deleteSnapshot(shot.id).catch(() => {});
+  };
+
+  // Clear everything currently filtered (camera/type/direction).
+  const clearShown = async () => {
+    const scope = [cam && `camera ${cam}`, cls, dir && dir.toUpperCase()].filter(Boolean).join(" · ") || "ALL cameras";
+    if (!window.confirm(`Delete proof images for ${scope}? This cannot be undone.`)) return;
+    const p = {};
+    if (cam) p.stream_id = cam;
+    if (cls) p.obj_class = cls;
+    if (dir) p.direction = dir;
+    await clearSnapshots(p).catch(() => {});
+    seen.current = new Set();
+    load();
+  };
+
   return (
     <div style={s.page}>
       <PageHeader
         title="Proof Gallery"
         subtitle="Every counted crossing is captured at the exact frame — the object's box, the line it crossed, and IN/OUT. Newest first, live."
-        actions={<span style={s.count}>{shots.length} captures</span>}
+        actions={
+          <>
+            <span style={s.count}>{shots.length} captures</span>
+            <button style={s.clearBtn} onClick={clearShown} disabled={shots.length === 0}>
+              🗑 Clear{cam || cls || dir ? " shown" : " all"}
+            </button>
+          </>
+        }
       />
 
       <div style={s.filters}>
@@ -111,6 +139,7 @@ export default function CapturesPage({ wsMsg }) {
                 <span style={{ ...s.dirBadge, background: inDir ? "var(--success)" : "var(--danger)" }}>
                   {inDir ? "IN" : "OUT"}
                 </span>
+                <button style={s.delBtn} title="Delete this proof" onClick={(e) => removeOne(shot, e)}>✕</button>
               </div>
               <div style={s.meta}>
                 <span style={s.metaMain}>{m.icon} {m.label}</span>
@@ -134,6 +163,7 @@ export default function CapturesPage({ wsMsg }) {
 const s = {
   page:    { display: "flex", flexDirection: "column", height: "100%", padding: "16px 20px", overflow: "auto" },
   count:   { fontSize: 12, color: "var(--text-sec)", fontFamily: "var(--font-mono)" },
+  clearBtn:{ background: "var(--danger-soft)", color: "var(--danger)", border: "1px solid var(--danger)", borderRadius: 6, padding: "5px 12px", fontSize: 12, fontWeight: 600, cursor: "pointer" },
   filters: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 14, flexShrink: 0 },
   fLabel:  { fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.06em" },
   pill:    { background: "none", border: "1px solid var(--border)", borderRadius: 6, padding: "4px 11px", color: "var(--text-sec)", fontSize: 12, cursor: "pointer" },
@@ -150,6 +180,11 @@ const s = {
   },
   imgWrap: { position: "relative", background: "#000", aspectRatio: "1/1", overflow: "hidden" },
   img:     { width: "100%", height: "100%", objectFit: "contain", display: "block" },
+  delBtn: {
+    position: "absolute", top: 6, right: 6, width: 22, height: 22, borderRadius: "50%",
+    border: "none", background: "rgba(0,0,0,0.6)", color: "#fff", fontSize: 12, lineHeight: 1,
+    cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2,
+  },
   dirBadge: {
     position: "absolute", top: 6, left: 6, color: "#fff", fontSize: 10, fontWeight: 700,
     letterSpacing: "0.05em", padding: "1px 7px", borderRadius: 4,

@@ -12,6 +12,7 @@ export const fetchTrafficSummary = (params = {}) => api.get("/traffic/summary", 
 export const eraseData           = (params = {}) => api.delete("/data",               { params });
 export const fetchSnapshots      = (params = {}) => api.get("/snapshots",              { params });
 export const clearSnapshots      = (params = {}) => api.delete("/snapshots",           { params });
+export const deleteSnapshot      = (id)           => api.delete(`/snapshots/${id}`);
 
 export const fetchCameras        = ()                        => api.get("/cameras");
 export const createCamera        = (data)                    => api.post("/cameras", data);

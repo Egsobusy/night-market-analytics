@@ -73,7 +73,7 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ./captures:/captures:ro
+      - ./captures:/captures   # rw so proof images can be deleted from the UI
     depends_on:
       postgres:
         condition: service_healthy
