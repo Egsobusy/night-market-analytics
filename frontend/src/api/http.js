@@ -10,6 +10,8 @@ export const fetchDwell          = (params = {}) => api.get("/analytics/dwell", 
 export const fetchPeaks          = (params = {}) => api.get("/analytics/peaks",       { params });
 export const fetchTrafficSummary = (params = {}) => api.get("/traffic/summary",       { params });
 export const eraseData           = (params = {}) => api.delete("/data",               { params });
+export const fetchSnapshots      = (params = {}) => api.get("/snapshots",              { params });
+export const clearSnapshots      = (params = {}) => api.delete("/snapshots",           { params });
 
 export const fetchCameras        = ()                        => api.get("/cameras");
 export const createCamera        = (data)                    => api.post("/cameras", data);

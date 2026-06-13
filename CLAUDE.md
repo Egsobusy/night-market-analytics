@@ -41,6 +41,16 @@ that rebuild with a larger `--maxShapes`.
 `HeatmapAccumulator` per source). A single global grid mixing all cameras'
 scenes is meaningless noise — do not regress this.
 
+**Proof snapshots** (the "Proof" tab): on each counted crossing the probe reads
+the RGBA frame via `pyds.get_nvds_buf_surface` (needs the `capture-conv`
+nvvideoconvert with `nvbuf-memory-type=3` CUDA-unified before the probe — dGPU
+default device memory is not host-mappable), crops the bbox + line, annotates
+IN(green)/OUT(red) + class, and writes a JPEG to the shared `./captures` volume
+(ring-buffer ≤200/cam, throttled ≥0.25 s/cam). Path rides the crossing event →
+`crossing_snapshots` table; backend serves `/captures` static; gallery polls
+`/api/snapshots` and live-prepends from the WS. Capture self-disables (never
+crashes the pipeline) if the surface is unmappable. Toggle with `NM_CAPTURE=0`.
+
 Dev mode: run backend on host (`uvicorn main:app` in `backend/`, needs
 `POSTGRES_HOST=localhost MQTT_BROKER_HOST=localhost`) + `npm run dev` in
 `frontend/`; stop the containerized pair first (ports 8000/3000).

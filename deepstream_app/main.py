@@ -68,6 +68,7 @@ from analytics import (  # noqa: E402
     VirtualLine,
     load_lines,
 )
+from captures import CaptureStore, annotate_crossing  # noqa: E402
 from config import AppConfig  # noqa: E402
 
 logging.basicConfig(
@@ -165,6 +166,48 @@ class MQTTPublisher:
 
 
 # =============================================================================
+# Crossing snapshot encoding (proof images)
+# =============================================================================
+
+def _encode_crossing_crop(
+    frame_bgr, rect_xywh, line: VirtualLine, direction: str, label: str,
+    muxer_w: int, muxer_h: int, quality: int,
+):
+    """Annotate the crop and JPEG-encode it → bytes (or None)."""
+    import cv2  # lazy — edge container only
+    p1 = (line.p1[0] * muxer_w, line.p1[1] * muxer_h)
+    p2 = (line.p2[0] * muxer_w, line.p2[1] * muxer_h)
+    crop = annotate_crossing(frame_bgr, rect_xywh, p1, p2, direction, label)
+    if crop is None:
+        return None
+    ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if ok else None
+
+
+def _capture_event(evt, rect, frame_bgr, lines, cfg, store, stream_name, track_id):
+    """Encode + store a proof image for one crossing event. Returns relpath/None."""
+    if frame_bgr is None:
+        return None
+    line = next((l for l in lines if l.line_id == evt["line_id"]), None)
+    if line is None:
+        return None
+    label = f"{evt.get('class', '?')} #{track_id}"
+    jpeg = _encode_crossing_crop(
+        frame_bgr, (rect.left, rect.top, rect.width, rect.height),
+        line, evt["direction"], label, cfg.muxer_w, cfg.muxer_h, cfg.capture_jpeg_quality,
+    )
+    if not jpeg:
+        return None
+    ts = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%S_%f")[:-3]
+    basename = f"{ts}_{track_id}_{evt['direction']}.jpg"
+    try:
+        return store.store(stream_name, jpeg, basename)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("snapshot store failed: %s", exc)
+        return None
+
+
+# =============================================================================
 # GStreamer pad probe — reads batched metadata, drives analytics
 # =============================================================================
 
@@ -176,6 +219,7 @@ def make_analytics_probe(
     registry: TrackRegistry,
     stats: StatsCollector,
     stream_names: List[str] | None = None,
+    capture_store: "CaptureStore | None" = None,
 ):
     """Factory → BUFFER pad-probe callback attached to the batched buffer.
 
@@ -190,6 +234,7 @@ def make_analytics_probe(
 
     state = {"batch_idx": 0}
     class_hist: Dict[str, int] = {}
+    capture_off = {"v": capture_store is None}   # disables itself if surface unmappable
 
     def _probe(pad, info, _user_data) -> Gst.PadProbeReturn:
         buf = info.get_buffer()
@@ -228,6 +273,26 @@ def make_analytics_probe(
             heatmap = heatmaps.setdefault(
                 src_id, HeatmapAccumulator(cfg.heatmap_rows, cfg.heatmap_cols)
             )
+            stream_name = _name(src_id)
+
+            # Lazy per-frame BGR copy — only fetched if a crossing on this frame
+            # actually needs a proof image, so non-crossing frames pay nothing.
+            frame_cache = {"bgr": None, "tried": False}
+
+            def _frame_bgr():
+                if frame_cache["bgr"] is None and not frame_cache["tried"]:
+                    frame_cache["tried"] = True
+                    try:
+                        import cv2
+                        import numpy as np
+                        surf = pyds.get_nvds_buf_surface(hash(buf), frame_meta.batch_id)
+                        frame_cache["bgr"] = cv2.cvtColor(
+                            np.array(surf, copy=True, order="C"), cv2.COLOR_RGBA2BGR
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("Snapshot surface unavailable (%s) — disabling captures", exc)
+                        capture_off["v"] = True
+                return frame_cache["bgr"]
 
             l_obj = frame_meta.obj_meta_list
             while l_obj is not None:
@@ -247,10 +312,19 @@ def make_analytics_probe(
                 class_hist[obj_class] = class_hist.get(obj_class, 0) + 1
 
                 heatmap.update(norm_x, norm_y)
-                crossing_events.extend(
-                    crossing.update(src_id, track_id, norm_x, norm_y, batch_idx, obj_class)
-                )
+                events = crossing.update(src_id, track_id, norm_x, norm_y, batch_idx, obj_class)
                 registry.mark_seen(src_id, track_id, batch_idx)
+
+                # Proof snapshot: capture this object's crop at the crossing frame
+                if events and not capture_off["v"] and capture_store.ready(stream_name):
+                    snap = _capture_event(
+                        events[0], rect, _frame_bgr(), crossing.lines_for(src_id),
+                        cfg, capture_store, stream_name, track_id,
+                    )
+                    if snap:
+                        for e in events:
+                            e["snapshot"] = snap
+                crossing_events.extend(events)
 
                 if publish_heatmap:
                     analytics_batch.append({
@@ -555,12 +629,25 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
         log.warning("SGIE engine not found at %s — skipping secondary classifier", SGIE_ENGINE)
         _link(mux, pgie, tracker, q_analytics)
 
+    # ── Capture converter: RGBA in CUDA-unified memory so the probe can read
+    #    pixels via pyds.get_nvds_buf_surface for proof snapshots. Only added
+    #    when capture is enabled; otherwise the probe sits on q-analytics (NV12).
+    tail = q_analytics
+    if cfg.capture_enabled:
+        cap_conv = _elem(p, "nvvideoconvert", "capture-conv")
+        cap_conv.set_property("nvbuf-memory-type", 3)   # 3 = NVBUF_MEM_CUDA_UNIFIED (host-accessible)
+        cap_caps = _elem(p, "capsfilter", "capture-caps")
+        cap_caps.set_property("caps", Gst.Caps.from_string("video/x-raw(memory:NVMM), format=RGBA"))
+        _link(q_analytics, cap_conv, cap_caps)
+        tail = cap_caps
+        log.info("Capture converter active (RGBA/unified) — crossing snapshots enabled")
+
     # ── Attach analytics probe to the batched buffer ───────────────────────
-    src_pad = q_analytics.get_static_pad("src")
+    src_pad = tail.get_static_pad("src")
     if src_pad is None:
-        raise RuntimeError("Cannot acquire q-analytics src pad")
+        raise RuntimeError("Cannot acquire analytics-probe src pad")
     src_pad.add_probe(Gst.PadProbeType.BUFFER, probe_fn, 0)
-    log.info("Analytics probe attached → q-analytics:src (batched)")
+    log.info("Analytics probe attached → %s:src (batched)", tail.get_name())
 
     # ── Egress: drain (--no-rtsp) or demux → per-source OSD + RTSP ─────────
     rtsp_server = None
@@ -571,11 +658,11 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
         q_drain = _elem(p, "queue", "q-drain")
         q_drain.set_property("max-size-buffers", 10)
         q_drain.set_property("leaky", 2)
-        _link(q_analytics, q_drain, sink_drain)
+        _link(tail, q_drain, sink_drain)
     else:
         q_demux = _elem(p, "queue", "q-demux")
         demux = _elem(p, "nvstreamdemux", "demux")
-        _link(q_analytics, q_demux, demux)
+        _link(tail, q_demux, demux)
 
         for i, name in enumerate(stream_names):
             demux_pad = demux.get_request_pad(f"src_{i}")
@@ -738,7 +825,19 @@ def main() -> None:
     mqtt_pub = MQTTPublisher(cfg.mqtt_host, cfg.mqtt_port)
     mqtt_pub.connect()
 
-    probe_fn = make_analytics_probe(cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names)
+    capture_store = None
+    if cfg.capture_enabled:
+        capture_store = CaptureStore(
+            cfg.capture_dir,
+            max_per_cam=cfg.capture_max_per_cam,
+            min_interval_s=cfg.capture_min_interval_s,
+        )
+        log.info("Crossing snapshots → %s (≤%d/cam, ≥%.2fs apart)",
+                 cfg.capture_dir, cfg.capture_max_per_cam, cfg.capture_min_interval_s)
+
+    probe_fn = make_analytics_probe(
+        cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names, capture_store,
+    )
 
     try:
         pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn)

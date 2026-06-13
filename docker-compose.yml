@@ -32,6 +32,7 @@ services:
       - ./deepstream_app:/app
       - ./dataset:/data/videos:ro
       - ./scripts:/scripts:ro
+      - ./captures:/captures
     depends_on:
       postgres:
         condition: service_healthy
@@ -68,8 +69,11 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-night_market}
       POSTGRES_USER: ${POSTGRES_USER:-admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      NM_CAPTURE_DIR: /captures
     ports:
       - "8000:8000"
+    volumes:
+      - ./captures:/captures:ro
     depends_on:
       postgres:
         condition: service_healthy

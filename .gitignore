@@ -36,3 +36,6 @@ frontend/dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# crossing proof snapshots (written by the edge, served by the backend)
+captures/

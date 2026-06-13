@@ -45,6 +45,19 @@ class ZoneCount(Base):
     obj_class:   Mapped[str | None] = mapped_column(String(16))  # person|car|motorcycle
 
 
+class CrossingSnapshot(Base):
+    __tablename__ = "crossing_snapshots"
+
+    id:         Mapped[int]      = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    event_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    stream_id:  Mapped[str]      = mapped_column(String(64), nullable=False)
+    line_id:    Mapped[str]      = mapped_column(String(64), nullable=False)
+    direction:  Mapped[str | None] = mapped_column(String(8))    # in|out
+    obj_class:  Mapped[str | None] = mapped_column(String(16))   # person|car|motorcycle
+    track_id:   Mapped[int | None] = mapped_column(BigInteger)
+    image_path: Mapped[str]      = mapped_column(Text, nullable=False)  # relative to /captures
+
+
 class Camera(Base):
     __tablename__ = "cameras"
 

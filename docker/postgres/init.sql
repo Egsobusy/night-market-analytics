@@ -81,6 +81,20 @@ CREATE TABLE IF NOT EXISTS camera_lines (
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- Proof snapshots — one annotated crop per captured line crossing
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS crossing_snapshots (
+    id          BIGSERIAL    PRIMARY KEY,
+    event_time  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    stream_id   VARCHAR(64)  NOT NULL,
+    line_id     VARCHAR(64)  NOT NULL,
+    direction   VARCHAR(8),
+    obj_class   VARCHAR(16),
+    track_id    BIGINT,
+    image_path  TEXT         NOT NULL
+);
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- Indexes for the time-series and per-track query patterns
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE INDEX IF NOT EXISTS idx_tracking_time    ON tracking_events      (event_time  DESC);
@@ -89,3 +103,4 @@ CREATE INDEX IF NOT EXISTS idx_demo_time        ON demographic_records  (event_t
 CREATE INDEX IF NOT EXISTS idx_demo_track       ON demographic_records  (stream_id, track_id);
 CREATE INDEX IF NOT EXISTS idx_zone_time        ON zone_counts          (recorded_at DESC, stream_id, zone_id);
 CREATE INDEX IF NOT EXISTS idx_camera_lines_cam ON camera_lines         (camera_id);
+CREATE INDEX IF NOT EXISTS idx_snapshot_time    ON crossing_snapshots   (event_time DESC, stream_id);

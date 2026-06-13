@@ -13,11 +13,16 @@ from contextlib import asynccontextmanager
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from mqtt_consumer import consume
-from routers import admin, analytics, cameras, websocket
+from routers import admin, analytics, cameras, snapshots, websocket
+
+CAPTURE_DIR = os.environ.get("NM_CAPTURE_DIR", "/captures")
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)-8s] %(name)s — %(message)s",
@@ -52,7 +57,12 @@ app.add_middleware(
 app.include_router(analytics.router, prefix="/api")
 app.include_router(cameras.router, prefix="/api")
 app.include_router(admin.router, prefix="/api")
+app.include_router(snapshots.router, prefix="/api")
 app.include_router(websocket.router)
+
+# Serve the proof snapshot JPEGs written by the edge to the shared volume.
+os.makedirs(CAPTURE_DIR, exist_ok=True)
+app.mount("/captures", StaticFiles(directory=CAPTURE_DIR), name="captures")
 
 
 @app.get("/health")

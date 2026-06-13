@@ -23,7 +23,7 @@ import aiomqtt
 from pydantic import ValidationError
 
 from database import async_session
-from models import DemographicRecord, TrackingEvent, ZoneCount
+from models import CrossingSnapshot, DemographicRecord, TrackingEvent, ZoneCount
 from parsers import parse_analytics, parse_crossing
 from websocket_manager import manager as ws_manager
 
@@ -98,17 +98,26 @@ async def _dispatch(topic: str, payload: dict) -> None:
 
     elif topic in (f"{TOPIC_PREFIX}/events/in", f"{TOPIC_PREFIX}/events/out"):
         zone = parse_crossing(topic, payload)
-        await _persist(ZoneCount(**zone.model_dump()))
+        snapshot = payload.get("snapshot")
+        rows = [ZoneCount(**zone.model_dump())]
+        if snapshot:
+            rows.append(CrossingSnapshot(
+                stream_id=zone.stream_id, line_id=zone.zone_id,
+                direction=zone.direction, obj_class=zone.obj_class,
+                track_id=payload.get("track_id"), image_path=snapshot,
+            ))
+        await _persist(*rows)
         await ws_manager.broadcast("crossing", {
             "line_id": zone.zone_id,
             "direction": zone.direction,
             "stream_id": zone.stream_id,
             "class": zone.obj_class or "person",
+            "snapshot": snapshot,
             "timestamp": payload.get("timestamp"),
         })
-        log.info("crossing | %-3s line=%-16s class=%-10s src=%s",
+        log.info("crossing | %-3s line=%-16s class=%-10s src=%s%s",
                  (zone.direction or "").upper(), zone.zone_id,
-                 zone.obj_class or "?", zone.stream_id)
+                 zone.obj_class or "?", zone.stream_id, " [snap]" if snapshot else "")
 
     elif topic == f"{TOPIC_PREFIX}/heatmap":
         # Per-camera grids: the frontend filters by stream_id and overlays the

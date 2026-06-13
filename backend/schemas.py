@@ -62,6 +62,19 @@ class DwellPoint(BaseModel):
     dwell_secs:  float
 
 
+class SnapshotOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id:         int
+    event_time: datetime
+    stream_id:  str
+    line_id:    str
+    direction:  Optional[str]
+    obj_class:  Optional[str]
+    track_id:   Optional[int]
+    image_path: str
+
+
 # ── WebSocket broadcast envelope ─────────────────────────────────────────────
 
 class WSMessage(BaseModel):
