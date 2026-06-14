@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { eraseData, fetchCameras, fetchTrafficSummary } from "../api/http";
+import PageHeader from "../components/PageHeader";
 
 const TARGETS = [
   { value: "all",          label: "Everything (tracking + crossings + demographics)" },
@@ -17,6 +18,7 @@ export default function DataPage() {
   const [start, setStart]     = useState("");
   const [end, setEnd]         = useState("");
   const [streamId, setStreamId] = useState("");
+  const [weather, setWeather] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy]       = useState(false);
   const [result, setResult]   = useState(null);
@@ -24,9 +26,11 @@ export default function DataPage() {
 
   const refresh = () => {
     fetchCameras().then(r => setCameras(r.data)).catch(() => {});
-    fetchTrafficSummary({ hours: 24 * 365 }).then(r => setSummary(r.data)).catch(() => {});
+    const p = { hours: 24 * 365 };
+    if (weather) p.weather = weather;
+    fetchTrafficSummary(p).then(r => setSummary(r.data)).catch(() => {});
   };
-  useEffect(refresh, []);
+  useEffect(refresh, [weather]);
 
   const buildParams = () => {
     const p = { target };
@@ -36,6 +40,7 @@ export default function DataPage() {
       if (end)   p.end   = new Date(end).toISOString();
     }
     if (streamId) p.stream_id = streamId;
+    if (weather)  p.weather   = weather;
     return p;
   };
 
@@ -55,10 +60,10 @@ export default function DataPage() {
 
   return (
     <div style={s.page}>
-      <h2 style={s.heading}>Data Management</h2>
-      <p style={s.note}>
-        Erase recorded analytics data. Camera configuration and counting lines are never deleted here.
-      </p>
+      <PageHeader
+        title="Data Management"
+        subtitle="Erase recorded analytics data. Camera configuration and counting lines are never deleted here."
+      />
 
       <div style={s.row}>
         <div className="card" style={s.formCard}>
@@ -104,6 +109,14 @@ export default function DataPage() {
             <select style={s.select} value={streamId} onChange={e => setStreamId(e.target.value)}>
               <option value="">All cameras</option>
               {cameras.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+            </select>
+          </label>
+
+          <label style={s.label}>
+            Weather
+            <select style={s.select} value={weather} onChange={e => setWeather(e.target.value)}>
+              <option value="">All weather</option>
+              {["Clear", "Cloudy", "Rain", "Storm"].map(w => <option key={w} value={w}>{w}</option>)}
             </select>
           </label>
 
@@ -167,10 +180,10 @@ const s = {
   label:       { display: "flex", flexDirection: "column", gap: 5, fontSize: 11, fontWeight: 600, color: "var(--text-sec)", textTransform: "uppercase", letterSpacing: "0.06em" },
   select:      { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 6, padding: "7px 9px", color: "var(--text-pri)", fontSize: 13 },
   input:       { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 6, padding: "7px 9px", color: "var(--text-pri)", fontSize: 13 },
-  btnDanger:   { background: "#3b1a1a", color: "var(--danger)", border: "1px solid var(--danger)", borderRadius: 6, padding: "9px 18px", fontWeight: 700, fontSize: 13, cursor: "pointer", alignSelf: "flex-start" },
+  btnDanger:   { background: "var(--danger-soft)", color: "var(--danger)", border: "1px solid var(--danger)", borderRadius: 6, padding: "9px 18px", fontWeight: 700, fontSize: 13, cursor: "pointer", alignSelf: "flex-start" },
   btnSm:       { background: "var(--bg-surface)", color: "var(--text-sec)", border: "1px solid var(--border)", borderRadius: 6, padding: "8px 14px", fontSize: 12, cursor: "pointer" },
   confirmRow:  { display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" },
-  error:       { color: "var(--danger)", fontSize: 12, padding: "8px 12px", background: "#3b1a1a", borderRadius: 6 },
-  success:     { color: "var(--success)", fontSize: 12, padding: "8px 12px", background: "#1a3327", borderRadius: 6 },
+  error:       { color: "var(--danger)", fontSize: 12, padding: "8px 12px", background: "var(--danger-soft)", borderRadius: 6 },
+  success:     { color: "var(--success)", fontSize: 12, padding: "8px 12px", background: "var(--success-soft)", borderRadius: 6 },
   summaryRow:  { display: "flex", justifyContent: "space-between", padding: "7px 0", borderBottom: "1px solid var(--border)", fontSize: 13 },
 };

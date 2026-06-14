@@ -1,6 +1,7 @@
 from datetime import datetime
-from typing import List
+from typing import Any, List
 from sqlalchemy import BigInteger, Boolean, Float, ForeignKey, Integer, String, Text, DateTime, UniqueConstraint, func
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from database import Base
 
@@ -42,6 +43,20 @@ class ZoneCount(Base):
     zone_id:     Mapped[str]      = mapped_column(String(64), nullable=False)
     count:       Mapped[int]      = mapped_column(Integer, default=0)
     direction:   Mapped[str | None] = mapped_column(String(8))   # in|out
+    obj_class:   Mapped[str | None] = mapped_column(String(16))  # person|car|motorcycle
+
+
+class CrossingSnapshot(Base):
+    __tablename__ = "crossing_snapshots"
+
+    id:         Mapped[int]      = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    event_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    stream_id:  Mapped[str]      = mapped_column(String(64), nullable=False)
+    line_id:    Mapped[str]      = mapped_column(String(64), nullable=False)
+    direction:  Mapped[str | None] = mapped_column(String(8))    # in|out
+    obj_class:  Mapped[str | None] = mapped_column(String(16))   # person|car|motorcycle
+    track_id:   Mapped[int | None] = mapped_column(BigInteger)
+    image_path: Mapped[str]      = mapped_column(Text, nullable=False)  # relative to /captures
 
 
 class Camera(Base):
@@ -52,12 +67,51 @@ class Camera(Base):
     uri:        Mapped[str]      = mapped_column(Text, nullable=False)
     type:       Mapped[str]      = mapped_column(String(8), nullable=False, default="rtsp")
     enabled:    Mapped[bool]     = mapped_column(Boolean, nullable=False, default=True)
+    capture:    Mapped[bool]     = mapped_column(Boolean, nullable=False, default=True)  # store proof snapshots
     sort_order: Mapped[int]      = mapped_column(Integer, nullable=False, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     lines:      Mapped[List["CameraLine"]] = relationship(
         "CameraLine", back_populates="camera", cascade="all, delete-orphan", lazy="selectin"
     )
+
+
+class PipelineSettings(Base):
+    """Singleton (id=1) edge configuration: detector model + per-class thresholds."""
+    __tablename__ = "pipeline_settings"
+
+    id:             Mapped[int]   = mapped_column(Integer, primary_key=True, default=1)
+    model:          Mapped[str]   = mapped_column(String(16), nullable=False, default="yolo26")
+    thr_person:     Mapped[float] = mapped_column(Float(53), nullable=False, default=0.45)
+    thr_car:        Mapped[float] = mapped_column(Float(53), nullable=False, default=0.40)
+    thr_motorcycle: Mapped[float] = mapped_column(Float(53), nullable=False, default=0.40)
+    updated_at:     Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WeatherRecord(Base):
+    """One interval a weather type held. end_time IS NULL = current (open)."""
+    __tablename__ = "weather_records"
+
+    id:            Mapped[int]      = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    weather_type:  Mapped[str]      = mapped_column(String(16), nullable=False)
+    start_time:    Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    end_time:      Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    temperature_c: Mapped[float | None]    = mapped_column(Float(53))
+    weather_code:  Mapped[int | None]      = mapped_column(Integer)
+    source:        Mapped[str]      = mapped_column(String(8), nullable=False, default="api")
+    created_at:    Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class HeatmapSnapshot(Base):
+    """Per-camera per-minute summed density grid for the historical heatmap."""
+    __tablename__ = "heatmap_snapshots"
+
+    id:           Mapped[int]      = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    stream_id:    Mapped[str]      = mapped_column(String(64), nullable=False)
+    bucket_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    rows:         Mapped[int]      = mapped_column(Integer, nullable=False)
+    cols:         Mapped[int]      = mapped_column(Integer, nullable=False)
+    grid:         Mapped[Any]      = mapped_column(JSONB, nullable=False)
 
 
 class CameraLine(Base):

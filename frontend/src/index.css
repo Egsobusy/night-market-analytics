@@ -5,41 +5,70 @@
 }
 
 :root {
-  --bg-base:    #0d0f14;
-  --bg-surface: #161a23;
-  --bg-card:    #1e2433;
-  --border:     #2a3147;
-  --accent:     #4f8ef7;
-  --accent-dim: #2c5282;
-  --success:    #38a169;
-  --warning:    #d69e2e;
-  --danger:     #e53e3e;
-  --text-pri:   #e2e8f0;
-  --text-sec:   #718096;
-  --text-muted: #4a5568;
+  /* Surface scale — deep navy base with cool, slightly desaturated steps */
+  --bg-base:    #0a0d13;
+  --bg-surface: #11151f;
+  --bg-card:    #171c2a;
+  --bg-raised:  #1e2536;
+  --border:     #262e44;
+  --border-strong: #344061;
+
+  --accent:     #5b9aff;
+  --accent-dim: #2b4a7e;
+  --accent-soft: rgba(91, 154, 255, 0.12);
+  --success:    #3fbf7f;
+  --success-soft: rgba(63, 191, 127, 0.12);
+  --warning:    #e2b93b;
+  --warning-soft: rgba(226, 185, 59, 0.12);
+  --danger:     #f0635c;
+  --danger-soft: rgba(240, 99, 92, 0.12);
+
+  --text-pri:   #e9edf5;
+  --text-sec:   #8b95ab;
+  --text-muted: #57617a;
+
+  --glow:       rgba(91, 154, 255, 0.05);
+  --card-sheen: rgba(255, 255, 255, 0.015);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.18);
+
   --font-mono:  "JetBrains Mono", "Fira Mono", "Consolas", monospace;
+  --radius:     10px;
+  --radius-sm:  7px;
 }
 
 html, body, #root {
   height: 100%;
-  background: var(--bg-base);
+  background:
+    radial-gradient(1200px 600px at 80% -10%, var(--glow), transparent 60%),
+    var(--bg-base);
   color: var(--text-pri);
-  font-family: "Inter", system-ui, sans-serif;
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 14px;
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 a { color: inherit; text-decoration: none; }
 
-::-webkit-scrollbar { width: 6px; height: 6px; }
-::-webkit-scrollbar-track { background: var(--bg-surface); }
-::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+button { font-family: inherit; }
+button:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+input, select, textarea { font-family: inherit; }
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: var(--border-strong); }
 
 .card {
-  background: var(--bg-card);
+  background: linear-gradient(180deg, var(--card-sheen), transparent 40%), var(--bg-card);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   padding: 16px;
+  box-shadow: var(--shadow-card);
 }
 
 .badge {
@@ -53,7 +82,7 @@ a { color: inherit; text-decoration: none; }
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
-.badge-green  { background: #1a3327; color: var(--success); }
-.badge-red    { background: #3b1a1a; color: var(--danger); }
-.badge-yellow { background: #3b2f10; color: var(--warning); }
-.badge-blue   { background: #1a2740; color: var(--accent); }
+.badge-green  { background: var(--success-soft); color: var(--success); }
+.badge-red    { background: var(--danger-soft);  color: var(--danger); }
+.badge-yellow { background: var(--warning-soft); color: var(--warning); }
+.badge-blue   { background: var(--accent-soft);  color: var(--accent); }

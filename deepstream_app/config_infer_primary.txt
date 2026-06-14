@@ -8,10 +8,10 @@
 #  Engine build (inside the DeepStream container — see CLAUDE.md):
 #    python3 -c "from ultralytics import YOLO; \
 #        YOLO('/app/models/pgie/finetuned/best_yolo26m.pt').export(format='onnx', dynamic=True, imgsz=640, opset=17)"
-#    trtexec --onnx=best_yolo26m.onnx --saveEngine=best_yolo26m_b4_gpu0_fp16.engine --fp16 \
-#            --minShapes=images:1x3x640x640 --optShapes=images:4x3x640x640 --maxShapes=images:4x3x640x640
+#    trtexec --onnx=best_yolo26m.onnx --saveEngine=best_yolo26m_b8_gpu0_fp16.engine --fp16 \
+#            --minShapes=images:1x3x640x640 --optShapes=images:4x3x640x640 --maxShapes=images:8x3x640x640
 #
-#  The engine's max batch (4) MUST be ≥ the number of --source URIs.
+#  The engine's max batch (8) MUST be ≥ the number of --source URIs.
 #
 #  To fall back to the pretrained COCO yolo26n engine, swap the [SWITCH] blocks.
 ################################################################################
@@ -21,7 +21,7 @@
 gpu-id=0
 
 # [SWITCH] Finetuned night-market YOLO26m (3 classes: car, motorcycle, person)
-model-engine-file=models/pgie/finetuned/best_yolo26m_b4_gpu0_fp16.engine
+model-engine-file=models/pgie/finetuned/best_yolo26m_b8_gpu0_fp16.engine
 labelfile-path=models/pgie/labels_nightmarket.txt
 num-detected-classes=3
 
@@ -36,7 +36,7 @@ network-mode=2
 
 # ── Batching ──────────────────────────────────────────────────────────────────
 # main.py overrides this at runtime to the number of cameras (--source count).
-batch-size=4
+batch-size=8
 
 # ── Input pre-processing ──────────────────────────────────────────────────────
 # YOLO26 normalisation: pixel → [0, 1]
@@ -64,26 +64,38 @@ custom-lib-path=/app/nvdsinfer_custom/libnvdsinfer_custom_impl_Yolo26.so
 # cluster-mode=4: no clustering — the one-to-one head is already NMS-free.
 cluster-mode=4
 
-# Analytics counts every detected object; only people should cross the lines.
-# class 0 = car, 1 = motorcycle → excluded entirely.
-filter-out-class-ids=0;1
+# All three classes are now detected, tracked and counted (car, motorcycle,
+# person) — no filter-out-class-ids. Per-class IN/OUT is tallied per line.
 
 ################################################################################
 #  Per-class thresholds (finetuned classes: 0=car, 1=motorcycle, 2=person)
+#
+#  NOTE: pre-cluster-threshold here is only a LOW FLOOR (0.20). The effective
+#  per-class confidence gate is set live from the UI (Settings page) and enforced
+#  in the analytics probe (main.py), which can be hot-reloaded without a restart.
+#  Keep this floor below the smallest UI threshold so the UI stays authoritative.
 ################################################################################
 
 [class-attrs-all]
-# Unreachable threshold suppresses every class not explicitly overridden below.
-pre-cluster-threshold=1.1
+pre-cluster-threshold=0.20
 nms-iou-threshold=0.45
 topk=300
 
+# ── Class 0: car ──────────────────────────────────────────────────────────────
+[class-attrs-0]
+pre-cluster-threshold=0.20
+detected-min-w=24
+detected-min-h=24
+
+# ── Class 1: motorcycle ───────────────────────────────────────────────────────
+[class-attrs-1]
+pre-cluster-threshold=0.20
+detected-min-w=20
+detected-min-h=20
+
 # ── Class 2: person ───────────────────────────────────────────────────────────
-#   0.25–0.30 = high recall (dense crowd)   0.40–0.50 = high precision
 [class-attrs-2]
-pre-cluster-threshold=0.30
-nms-iou-threshold=0.45
-topk=200
+pre-cluster-threshold=0.20
 detected-min-w=10
 detected-min-h=20
 detected-max-w=1800

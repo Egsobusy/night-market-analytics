@@ -310,7 +310,40 @@ The Mosquitto broker, FastAPI consumer, and React frontend multiplex all sources
 automatically — every payload carries the originating `source_id` / `sensor.id`
 set in `msgconv_config.txt`.
 
-### 5.4 Stop and tear down
+### 5.4 Model & detection thresholds (UI — applied live)
+
+The detection **model** and a **per-class confidence threshold** are controlled from
+the **Settings** page in the dashboard (sidebar → *Management → Settings*, admin only).
+The backend stores them as the single source of truth and the edge pipeline picks them
+up automatically — no env-var edit, no manual `docker compose restart`.
+
+| Control                       | How it applies                                                                                   |
+| ----------------------------- | ------------------------------------------------------------------------------------------------ |
+| **Per-class threshold** (person / car / motorcycle) | **Live, within ~5 s.** The analytics probe drops any detection below its class threshold — the box, count and heatmap all disappear together. Lower = higher recall (more boxes); higher = higher precision. Range 0.20–0.95. |
+| **Model** (`yolo26` ↔ `rtdetr`) | **Automatic reload (~30–45 s).** A TensorRT engine can't be hot-swapped on a running pipeline, so saving a model change cleanly relaunches the edge (`run_edge.sh` loop) which re-reads the model on startup. Streams reconnect after TRT warmup. |
+
+Turning it **on/off**:
+
+- The threshold gate is *on* whenever a threshold > 0 is set (the default). To
+  effectively disable it for a class, drag its slider to the minimum (0.20) — only the
+  nvinfer floor then applies.
+- `NM_MODEL=yolo26|rtdetr` in `docker-compose.yml` is now only a **boot fallback**, used
+  when the backend has no settings row yet or is unreachable at startup. The Settings
+  page overrides it once the backend is reachable.
+- The raw thresholds also exist in `deepstream_app/config_infer_*.txt` as a low floor
+  (`pre-cluster-threshold=0.20`); keep that floor below the smallest UI threshold so the
+  UI stays authoritative.
+
+Equivalent via the API:
+
+```bash
+curl localhost:8000/api/settings                                   # current settings
+curl -X PUT localhost:8000/api/settings \
+     -H 'Content-Type: application/json' \
+     -d '{"model":"rtdetr","thr_person":0.5}'                      # apply
+```
+
+### 5.5 Stop and tear down
 
 ```powershell
 # Stop the pipeline (inside the container)
@@ -356,8 +389,18 @@ Runtime tuning is via environment variables (see `deepstream_app/config.py`):
 | `demographic_records`  | SGIE attributes in `nvmsgconv`      | `/api/demographics/summary`, joined into `/api/analytics/dwell`           |
 | `zone_counts`          | `night-market/events/{in,out}`      | `/api/traffic/hourly`, `/api/traffic/timeline`, `/api/zones`              |
 
-Heatmap snapshots are **not** persisted — they fan straight out via
-WebSocket to the Safety dashboard's canvas decay loop.
+Heatmap grids **are** persisted: the backend sums the per-camera
+`night-market/heatmap` deltas into one `heatmap_snapshots` row per camera
+per minute (30-day retention). The Heatmap page is a static, historical view —
+`GET /api/heatmap?stream_id=&start=&end=&weather=` aggregates a chosen range,
+optionally restricted to a weather type.
+
+**Weather** is auto-recorded from Open-Meteo (free, no API key — set the market
+location with `NM_WEATHER_LAT` / `NM_WEATHER_LON`, default Phú Quốc). The backend
+poller logs each weather type as a time interval in `weather_records`
+(`end_time IS NULL` = current); `GET /api/weather/current` and
+`/api/weather/history` expose them, and most analytics endpoints accept an
+optional `weather=` filter (used by the Heatmap, BI and Data pages).
 
 ---
 

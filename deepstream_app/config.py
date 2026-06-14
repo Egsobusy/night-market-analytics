@@ -78,6 +78,13 @@ class AppConfig:
     backend_url: str = "http://backend:8000"
     lines_poll_interval_s: int = 5
 
+    # ── Crossing snapshot capture (proof images) ───────────────────────────
+    capture_enabled: bool = True
+    capture_dir: str = "/captures"
+    capture_max_per_cam: int = 200        # ring-buffer size per camera
+    capture_min_interval_s: float = 0.25  # throttle per camera (≤4/s)
+    capture_jpeg_quality: int = 85
+
     @classmethod
     def from_env(cls) -> "AppConfig":
         return cls(
@@ -100,4 +107,9 @@ class AppConfig:
             stats_interval_s=_env_float("NM_STATS_INTERVAL_S", cls.stats_interval_s),
             backend_url=os.environ.get("BACKEND_URL", cls.backend_url),
             lines_poll_interval_s=_env_int("NM_LINES_POLL_INTERVAL_S", cls.lines_poll_interval_s),
+            capture_enabled=os.environ.get("NM_CAPTURE", "1") not in ("0", "false", "False"),
+            capture_dir=os.environ.get("NM_CAPTURE_DIR", cls.capture_dir),
+            capture_max_per_cam=_env_int("NM_CAPTURE_MAX_PER_CAM", cls.capture_max_per_cam),
+            capture_min_interval_s=_env_float("NM_CAPTURE_MIN_INTERVAL_S", cls.capture_min_interval_s),
+            capture_jpeg_quality=_env_int("NM_CAPTURE_JPEG_QUALITY", cls.capture_jpeg_quality),
         )

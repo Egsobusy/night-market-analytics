@@ -1,124 +1,92 @@
 import { useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { fetchCameras, fetchCameraLines, fetchTrafficSummary } from "../api/http";
 import StreamPlayer from "../components/StreamPlayer";
 import LineOverlay from "../components/LineOverlay";
+import PageHeader from "../components/PageHeader";
+import WeatherBadge from "../components/WeatherBadge";
 
-const MAX_LOGS  = 200;
-const GRID_ROWS = 36;
-const GRID_COLS = 64;
-const DECAY     = 0.92;
+const MAX_LOGS = 200;
 
-// ── Heatmap helpers ───────────────────────────────────────────────────────────
-
-const COLORMAP = [
-  [0.00, [  5,   5,  20]],
-  [0.15, [  0,  60, 200]],
-  [0.35, [  0, 200, 220]],
-  [0.55, [ 50, 220,  50]],
-  [0.75, [230, 210,   0]],
-  [1.00, [220,  30,  20]],
+// Object classes we count, with display metadata. Order = display order.
+const CLASSES = [
+  { id: "person",     label: "People",      icon: "🚶" },
+  { id: "motorcycle", label: "Motorcycles", icon: "🏍" },
+  { id: "car",        label: "Cars",        icon: "🚗" },
 ];
-function lerp(t, stops) {
-  t = Math.max(0, Math.min(1, t));
-  for (let i = 1; i < stops.length; i++) {
-    if (t <= stops[i][0]) {
-      const p = stops[i - 1], c = stops[i];
-      const f = (t - p[0]) / (c[0] - p[0]);
-      return [p[1][0] + f * (c[1][0] - p[1][0]), p[1][1] + f * (c[1][1] - p[1][1]), p[1][2] + f * (c[1][2] - p[1][2])].map(Math.round);
-    }
-  }
-  return stops[stops.length - 1][1];
-}
-function drawHeatmap(canvas, grid, maxVal) {
-  if (!canvas || !grid) return;
-  const ctx = canvas.getContext("2d");
-  const W = canvas.width, H = canvas.height;
-  const cW = W / GRID_COLS, cH = H / GRID_ROWS;
-  const norm = maxVal > 0 ? maxVal : 1;
-  ctx.clearRect(0, 0, W, H);
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
-      const val = (grid[r]?.[c] ?? 0) / norm;
-      if (val < 0.01) continue;
-      const [R, G, B] = lerp(val, COLORMAP);
-      ctx.globalAlpha = Math.min(0.9, 0.15 + val * 0.75);
-      ctx.fillStyle = `rgb(${R},${G},${B})`;
-      ctx.fillRect(c * cW, r * cH, cW + 0.5, cH + 0.5);
-    }
-  }
-  ctx.globalAlpha = 1;
+
+const emptyCounts = () => ({
+  in: 0, out: 0,
+  by_class: Object.fromEntries(CLASSES.map(c => [c.id, { in: 0, out: 0 }])),
+});
+
+// Add a single crossing into a counts object (mutates a fresh copy)
+function addCrossing(counts, cls, dir) {
+  const next = {
+    in: counts.in + (dir === "in" ? 1 : 0),
+    out: counts.out + (dir === "out" ? 1 : 0),
+    by_class: { ...counts.by_class },
+  };
+  const c = next.by_class[cls] || { in: 0, out: 0 };
+  next.by_class[cls] = {
+    in: c.in + (dir === "in" ? 1 : 0),
+    out: c.out + (dir === "out" ? 1 : 0),
+  };
+  return next;
 }
 
-// ── HeatmapPanel ──────────────────────────────────────────────────────────────
+// ── Live clock ─────────────────────────────────────────────────────────────────
 
-function HeatmapPanel({ wsMsg }) {
-  const canvasRef    = useRef(null);
-  const containerRef = useRef(null);
-  const gridRef      = useRef(null);
-  const rafRef       = useRef(null);
-  const [stats, setStats] = useState({ peak: 0 });
-
+function useNow(intervalMs = 1000) {
+  const [now, setNow] = useState(() => new Date());
   useEffect(() => {
-    gridRef.current = Array.from({ length: GRID_ROWS }, () => new Float32Array(GRID_COLS));
-  }, []);
+    const id = setInterval(() => setNow(new Date()), intervalMs);
+    return () => clearInterval(id);
+  }, [intervalMs]);
+  return now;
+}
 
-  useEffect(() => {
-    if (!wsMsg || wsMsg.type !== "heatmap") return;
-    const incoming = wsMsg.data;
-    if (!Array.isArray(incoming) || !Array.isArray(incoming[0])) return;
-    const grid = gridRef.current;
-    if (!grid) return;
-    for (let r = 0; r < Math.min(GRID_ROWS, incoming.length); r++)
-      for (let c = 0; c < Math.min(GRID_COLS, incoming[r].length); c++)
-        grid[r][c] = Math.max(grid[r][c], incoming[r][c] ?? 0);
-  }, [wsMsg]);
-
-  useEffect(() => {
-    let frame = 0;
-    const loop = () => {
-      const grid = gridRef.current;
-      if (grid) {
-        let peak = 0;
-        for (let r = 0; r < GRID_ROWS; r++)
-          for (let c = 0; c < GRID_COLS; c++) {
-            grid[r][c] *= DECAY;
-            if (grid[r][c] < 0.5) grid[r][c] = 0;
-            if (grid[r][c] > peak) peak = grid[r][c];
-          }
-        if (frame % 2 === 0) {
-          drawHeatmap(canvasRef.current, grid, peak);
-          setStats({ peak: Math.round(peak) });
-        }
-      }
-      frame++;
-      rafRef.current = requestAnimationFrame(loop);
-    };
-    rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, []);
-
-  useEffect(() => {
-    const resize = () => {
-      const el = containerRef.current, c = canvasRef.current;
-      if (!el || !c) return;
-      c.width = el.clientWidth;
-      c.height = el.clientHeight;
-    };
-    resize();
-    window.addEventListener("resize", resize);
-    return () => window.removeEventListener("resize", resize);
-  }, []);
-
+// Header clock — date + time
+function Clock() {
+  const now = useNow();
   return (
-    <div style={s.heatPage}>
-      <div style={s.heatHeader}>
-        <span style={s.heatTitle}>Crowd Density Heatmap</span>
-        <span style={s.heatSub}>{GRID_ROWS}×{GRID_COLS} · peak: <strong>{stats.peak}</strong></span>
-      </div>
-      <div ref={containerRef} style={s.heatCanvas}>
-        <canvas ref={canvasRef} style={{ display: "block", width: "100%", height: "100%" }} />
-        <div style={s.gridOverlay} />
-      </div>
+    <div style={s.clock}>
+      <span style={s.clockDate}>
+        {now.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })}
+      </span>
+      <span style={s.clockTime}>{now.toLocaleTimeString("en-GB", { hour12: false })}</span>
+    </div>
+  );
+}
+
+// Small time badge burned over a camera video (top-right) — timestamps the feed
+function ClockBadge() {
+  const now = useNow();
+  return (
+    <span style={s.clockBadge}>
+      {now.toLocaleTimeString("en-GB", { hour12: false })}
+    </span>
+  );
+}
+
+// ── Per-class chips (compact, used in tiles + detail) ──────────────────────────
+
+function ClassChips({ counts, size = "sm" }) {
+  const bc = counts?.by_class || {};
+  const big = size === "lg";
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: big ? 8 : 3 }}>
+      {CLASSES.map(c => {
+        const v = bc[c.id] || { in: 0, out: 0 };
+        return (
+          <div key={c.id} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: big ? 13 : 11 }}>
+            <span style={{ width: big ? 18 : 14 }}>{c.icon}</span>
+            {big && <span style={{ flex: 1, color: "var(--text-sec)" }}>{c.label}</span>}
+            <span style={{ color: "var(--success)", fontFamily: "var(--font-mono)" }}>↓{v.in}</span>
+            <span style={{ color: "var(--danger)",  fontFamily: "var(--font-mono)" }}>↑{v.out}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -127,11 +95,11 @@ function HeatmapPanel({ wsMsg }) {
 
 function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
   const [hover, setHover] = useState(false);
-  const n = counts || { in: 0, out: 0 };
+  const n = counts || emptyCounts();
 
   return (
     <div
-      style={{ ...s.tile, borderColor: hover ? "var(--accent)" : "var(--border)" }}
+      style={{ ...s.tile, border: `1px solid ${hover ? "var(--accent)" : "var(--border)"}` }}
       onClick={onClick}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
@@ -140,21 +108,26 @@ function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
         name={camera.name}
         style={s.tileVideo}
         objectFit="fill"
-        overlay={<LineOverlay lines={lines} camId={camera.name} counts={lineCounts} />}
+        overlay={<><LineOverlay lines={lines} camId={camera.name} counts={lineCounts} /><ClockBadge /></>}
       />
       <div style={s.tileBar}>
         <span style={s.tileName}>{camera.name}</span>
-        <div style={s.tileCounts}>
-          <span style={{ color: "var(--success)", fontSize: 11 }}>↑{n.in}</span>
-          <span style={{ color: "var(--danger)", fontSize: 11 }}>↓{n.out}</span>
-          <span style={{ color: "var(--accent)", fontSize: 11 }}>={n.in - n.out}</span>
-        </div>
+        <ClassChips counts={n} />
       </div>
     </div>
   );
 }
 
 // ── StatCard + EventLog ───────────────────────────────────────────────────────
+
+function KPI({ label, value, color }) {
+  return (
+    <div style={s.kpi}>
+      <span style={s.kpiLabel}>{label}</span>
+      <span style={{ ...s.kpiValue, color }}>{value}</span>
+    </div>
+  );
+}
 
 function StatCard({ label, value, color }) {
   return (
@@ -165,30 +138,41 @@ function StatCard({ label, value, color }) {
   );
 }
 
-function EventLog({ logs }) {
+function EventColumn({ title, color, accent, logs }) {
   const endRef = useRef(null);
   useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth" }); }, [logs]);
   return (
-    <div style={s.log}>
-      <div style={s.logHeader}>
-        Event Log
-        <span style={{ fontWeight: 400, color: "var(--text-muted)" }}>{logs.length}</span>
+    <div style={s.logCol}>
+      <div style={{ ...s.logHeader, color }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <span style={{ ...s.logDot, background: color }} /> {title}
+        </span>
+        <span style={{ fontWeight: 700, color }}>{logs.length}</span>
       </div>
       <div style={s.logBody}>
-        {logs.length === 0 && <div style={s.logEmpty}>Waiting for events…</div>}
+        {logs.length === 0 && <div style={s.logEmpty}>None yet…</div>}
         {logs.map((e, i) => (
           <div key={i} style={s.logRow}>
             <span style={s.logTime}>{e.time}</span>
-            <span style={{ ...s.logBadge, background: e.direction === "in" ? "#1a3327" : "#3b1a1a", color: e.direction === "in" ? "var(--success)" : "var(--danger)" }}>
-              {e.direction === "in" ? "IN" : "OUT"}
-            </span>
             <span style={{ color: "var(--text-sec)", fontSize: 11 }}>
-              {e.line} · <strong style={{ color: "var(--text-pri)" }}>{e.src}</strong>
+              {CLASSES.find(c => c.id === e.cls)?.icon || ""} {e.line} · <strong style={{ color: "var(--text-pri)" }}>{e.src}</strong>
             </span>
           </div>
         ))}
         <div ref={endRef} />
       </div>
+    </div>
+  );
+}
+
+function EventLog({ logs }) {
+  const inLogs  = logs.filter(e => e.direction === "in");
+  const outLogs = logs.filter(e => e.direction === "out");
+  return (
+    <div style={s.log}>
+      <EventColumn title="IN"  color="var(--success)" logs={inLogs} />
+      <div style={s.logDivider} />
+      <EventColumn title="OUT" color="var(--danger)" logs={outLogs} />
     </div>
   );
 }
@@ -199,10 +183,13 @@ export default function LiveDashboard({ wsMsg }) {
   const [cameras, setCameras]   = useState([]);
   const [camLines, setCamLines] = useState({});   // { camName: [lines] }
   const [selected, setSelected] = useState(null);
-  const [tab, setTab]           = useState("live");
   const [logs, setLogs]         = useState([]);
   const [perCam, setPerCam]     = useState({});
   const [perLine, setPerLine]   = useState({});   // { "cam:line": {in, out} }
+  // Demo test session — a zeroed board that counts live from the moment it starts
+  const [test, setTest]         = useState({ active: false, cam: null, since: 0, counts: emptyCounts(), logs: [] });
+  const testRef = useRef(test);    testRef.current = test;
+  const selectedRef = useRef(selected); selectedRef.current = selected;
 
   // Load cameras + their lines; seed today's totals from the database so the
   // counters survive page reloads instead of starting at zero.
@@ -217,7 +204,14 @@ export default function LiveDashboard({ wsMsg }) {
     }).catch(() => {});
     fetchTrafficSummary({ hours: 24 }).then(r => {
       const seeded = {};
-      r.data.forEach(row => { seeded[row.stream_id] = { in: row.in, out: row.out }; });
+      r.data.forEach(row => {
+        const base = emptyCounts();
+        base.in = row.in; base.out = row.out;
+        Object.entries(row.by_class || {}).forEach(([cls, v]) => {
+          base.by_class[cls] = { in: v.in, out: v.out };
+        });
+        seeded[row.stream_id] = base;
+      });
       setPerCam(seeded);
     }).catch(() => {});
   }, []);
@@ -225,19 +219,32 @@ export default function LiveDashboard({ wsMsg }) {
   useEffect(() => {
     if (!wsMsg || wsMsg.type !== "crossing") return;
     const d = wsMsg.data;
+    const cls = d.class || "person";
     const ts = new Date().toLocaleTimeString("en-US", { hour12: false });
-    const entry = { time: ts, direction: d.direction, line: d.line_id, src: d.stream_id };
+    const entry = { time: ts, direction: d.direction, line: d.line_id, src: d.stream_id, cls };
     setLogs(prev => { const next = [...prev, entry]; return next.length > MAX_LOGS ? next.slice(-MAX_LOGS) : next; });
-    setPerCam(prev => {
-      const cur = prev[d.stream_id] || { in: 0, out: 0 };
-      return { ...prev, [d.stream_id]: { in: cur.in + (d.direction === "in" ? 1 : 0), out: cur.out + (d.direction === "out" ? 1 : 0) } };
-    });
+    setPerCam(prev => ({
+      ...prev,
+      [d.stream_id]: addCrossing(prev[d.stream_id] || emptyCounts(), cls, d.direction),
+    }));
     setPerLine(prev => {
       const key = `${d.stream_id}:${d.line_id}`;
-      const cur = prev[key] || { in: 0, out: 0 };
-      return { ...prev, [key]: { in: cur.in + (d.direction === "in" ? 1 : 0), out: cur.out + (d.direction === "out" ? 1 : 0) } };
+      return { ...prev, [key]: addCrossing(prev[key] || emptyCounts(), cls, d.direction) };
     });
+    // Demo test session — accumulate only for the camera under test, live
+    const t = testRef.current;
+    if (t.active && t.cam === d.stream_id) {
+      setTest(prev => ({
+        ...prev,
+        counts: addCrossing(prev.counts, cls, d.direction),
+        logs: [...prev.logs, entry].slice(-MAX_LOGS),
+      }));
+    }
   }, [wsMsg]);
+
+  const startTest = (camName) =>
+    setTest({ active: true, cam: camName, since: Date.now(), counts: emptyCounts(), logs: [] });
+  const stopTest = () => setTest(t => ({ ...t, active: false }));
 
   // {line_id: {in, out}} for one camera — feeds the per-line overlay labels
   const lineCountsFor = (camName) => {
@@ -251,33 +258,26 @@ export default function LiveDashboard({ wsMsg }) {
   const totalIn  = Object.values(perCam).reduce((a, c) => a + c.in,  0);
   const totalOut = Object.values(perCam).reduce((a, c) => a + c.out, 0);
 
-  const TabBar = () => (
-    <div style={s.tabBar}>
-      <button style={{ ...s.tabBtn, ...(tab === "live"    ? s.tabActive : {}) }} onClick={() => { setTab("live");    setSelected(null); }}>Live Cameras</button>
-      <button style={{ ...s.tabBtn, ...(tab === "heatmap" ? s.tabActive : {}) }} onClick={() => { setTab("heatmap"); setSelected(null); }}>Heatmap</button>
-      {tab === "live" && (
-        <div style={s.totalRow}>
-          <span style={{ color: "var(--success)" }}>↑ {totalIn}</span>
-          <span style={{ color: "var(--danger)" }}>↓ {totalOut}</span>
-          <span style={{ color: "var(--accent)" }}>Net {totalIn - totalOut}</span>
-        </div>
-      )}
+  const Totals = () => (
+    <div style={s.totalRow}>
+      <KPI label="In today"  value={totalIn}             color="var(--success)" />
+      <KPI label="Out today" value={totalOut}            color="var(--danger)"  />
+      <KPI label="Net"       value={totalIn - totalOut}  color="var(--accent)"  />
     </div>
   );
 
-  if (tab === "heatmap") {
-    return (
-      <div style={s.page}>
-        <TabBar />
-        <HeatmapPanel wsMsg={wsMsg} />
-      </div>
-    );
-  }
+  const Header = () => (
+    <PageHeader
+      title="Live Cameras"
+      subtitle="Real-time monitoring with person detection and line-crossing counts. Click a camera to expand."
+      actions={<><WeatherBadge /><Totals /><Clock /></>}
+    />
+  );
 
   if (cameras.length === 0) {
     return (
       <div style={s.page}>
-        <TabBar />
+        <Header />
         <div style={s.empty}>
           <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
             <rect x="3" y="8" width="26" height="20" rx="3" stroke="var(--text-muted)" strokeWidth="1.5" />
@@ -292,8 +292,10 @@ export default function LiveDashboard({ wsMsg }) {
 
   // ── Detail view ─────────────────────────────────────────────────────────────
   if (selected) {
-    const camLogs   = logs.filter(l => l.src === selected.name);
-    const camCounts = perCam[selected.name] || { in: 0, out: 0 };
+    // In test mode the board is the live zeroed session; otherwise today's totals.
+    const testing  = test.active && test.cam === selected.name;
+    const board    = testing ? test.counts : (perCam[selected.name] || emptyCounts());
+    const boardLogs = testing ? test.logs : logs.filter(l => l.src === selected.name);
     return (
       <div style={{ ...s.page, overflow: "hidden" }}>
         <div style={s.detailHeader}>
@@ -312,7 +314,13 @@ export default function LiveDashboard({ wsMsg }) {
             ))}
           </div>
           <div style={{ flex: 1 }} />
-          <button style={{ ...s.tabBtn, ...(tab === "heatmap" ? s.tabActive : {}) }} onClick={() => setTab("heatmap")}>Heatmap</button>
+          {testing ? (
+            <button style={{ ...s.backBtn, ...s.testStop }} onClick={stopTest}>■ Stop Test</button>
+          ) : (
+            <button style={{ ...s.backBtn, ...s.testStart }} onClick={() => startTest(selected.name)}>▶ Test</button>
+          )}
+          <Clock />
+          <Link to="/safety" style={s.backBtn}>Heatmap →</Link>
         </div>
         <div style={s.detailContent}>
           <StreamPlayer
@@ -320,20 +328,33 @@ export default function LiveDashboard({ wsMsg }) {
             style={s.detailVideo}
             objectFit="fill"
             overlay={
-              <LineOverlay
-                lines={camLines[selected.name] || []}
-                camId={selected.name}
-                counts={lineCountsFor(selected.name)}
-              />
+              <>
+                <LineOverlay
+                  lines={camLines[selected.name] || []}
+                  camId={selected.name}
+                  counts={lineCountsFor(selected.name)}
+                />
+                <ClockBadge />
+              </>
             }
           />
           <div style={s.detailSide}>
+            {testing && (
+              <div style={s.testBanner}>
+                <span><strong>DEMO TEST</strong> · counting from zero</span>
+                <span style={s.testSince}>started {new Date(test.since).toLocaleTimeString("en-GB", { hour12: false })}</span>
+              </div>
+            )}
             <div style={s.statRow}>
-              <StatCard label="IN"  value={camCounts.in}              color="var(--success)" />
-              <StatCard label="OUT" value={camCounts.out}             color="var(--danger)"  />
-              <StatCard label="Net" value={camCounts.in - camCounts.out} color="var(--accent)"  />
+              <StatCard label="IN"  value={board.in}              color="var(--success)" />
+              <StatCard label="OUT" value={board.out}             color="var(--danger)"  />
+              <StatCard label="Net" value={board.in - board.out}  color="var(--accent)"  />
             </div>
-            <EventLog logs={camLogs} />
+            <div className="card" style={s.byClassCard}>
+              <div style={s.byClassTitle}>By type · ↓ in  ↑ out</div>
+              <ClassChips counts={board} size="lg" />
+            </div>
+            <EventLog logs={boardLogs} />
           </div>
         </div>
       </div>
@@ -344,7 +365,7 @@ export default function LiveDashboard({ wsMsg }) {
   const cols = cameras.length <= 2 ? cameras.length : 2;
   return (
     <div style={s.page}>
-      <TabBar />
+      <Header />
       <div style={{ ...s.grid, gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
         {cameras.map(cam => (
           <CameraTile
@@ -364,18 +385,22 @@ export default function LiveDashboard({ wsMsg }) {
 // ── Styles ────────────────────────────────────────────────────────────────────
 
 const s = {
-  page: { display: "flex", flexDirection: "column", height: "100%", padding: 16, gap: 12, overflow: "auto" },
+  page: { display: "flex", flexDirection: "column", height: "100%", padding: "16px 20px", gap: 12, overflow: "auto" },
 
-  tabBar:   { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 },
-  tabBtn:   { background: "none", border: "1px solid var(--border)", borderRadius: 6, padding: "5px 14px", color: "var(--text-sec)", fontSize: 12, fontWeight: 500, cursor: "pointer" },
-  tabActive:{ background: "var(--bg-card)", color: "var(--text-pri)", borderColor: "var(--accent)" },
-  totalRow: { marginLeft: "auto", display: "flex", gap: 16, fontSize: 13, fontWeight: 600 },
+  totalRow: { display: "flex", gap: 10 },
+  kpi: {
+    display: "flex", flexDirection: "column", alignItems: "center", gap: 1,
+    background: "var(--bg-card)", border: "1px solid var(--border)",
+    borderRadius: "var(--radius-sm)", padding: "6px 16px", minWidth: 86,
+  },
+  kpiLabel: { fontSize: 10, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-muted)" },
+  kpiValue: { fontSize: 18, fontWeight: 700, fontFamily: "var(--font-mono)", lineHeight: 1.2 },
 
   grid: { display: "grid", gap: 12, flex: 1, alignContent: "start", gridAutoRows: "min-content" },
   tile: {
-    background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 8,
+    background: "var(--bg-card)", borderRadius: "var(--radius)",
     overflow: "hidden", cursor: "pointer", transition: "border-color 0.15s",
-    display: "flex", flexDirection: "column",
+    display: "flex", flexDirection: "column", boxShadow: "var(--shadow-card)",
   },
   // 1920/1088 matches the muxer output exactly so the SVG line overlay
   // (normalised coords × container size) aligns with the video content.
@@ -386,6 +411,8 @@ const s = {
   },
   tileName:   { fontSize: 13, fontWeight: 600, color: "var(--text-pri)" },
   tileCounts: { display: "flex", gap: 10 },
+  byClassCard: { padding: "12px 14px", flexShrink: 0 },
+  byClassTitle: { fontSize: 10, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-muted)", marginBottom: 10 },
 
   empty:      { flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 10 },
   emptyTitle: { fontSize: 16, fontWeight: 600, color: "var(--text-sec)" },
@@ -402,7 +429,7 @@ const s = {
     background: "none", border: "1px solid var(--border)", borderRadius: 5,
     padding: "3px 10px", color: "var(--text-muted)", fontSize: 11, cursor: "pointer",
   },
-  pillActive: { background: "var(--bg-card)", borderColor: "var(--accent)", color: "var(--text-pri)" },
+  pillActive: { background: "var(--accent-soft)", border: "1px solid var(--accent)", color: "var(--text-pri)" },
   detailContent: { display: "flex", gap: 12, flex: 1, minHeight: 0 },
   detailVideo: { flex: "0 0 68%", aspectRatio: "1920/1088", alignSelf: "flex-start", borderRadius: 8, overflow: "hidden", minWidth: 0, maxHeight: "100%" },
   detailSide: { flex: 1, display: "flex", flexDirection: "column", gap: 10, minWidth: 0, overflow: "hidden" },
@@ -412,26 +439,36 @@ const s = {
   statLabel:{ fontSize: 10, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-muted)", marginBottom: 4 },
   statVal:  { fontSize: 28, fontWeight: 700, fontFamily: "var(--font-mono)" },
 
-  log:      { flex: 1, display: "flex", flexDirection: "column", background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" },
-  logHeader:{ display: "flex", justifyContent: "space-between", padding: "8px 12px", borderBottom: "1px solid var(--border)", fontSize: 11, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-sec)", flexShrink: 0 },
-  logBody:  { flex: 1, overflowY: "auto", padding: "4px 0", fontFamily: "var(--font-mono)", fontSize: 11 },
-  logEmpty: { color: "var(--text-muted)", padding: "16px 12px" },
-  logRow:   { display: "flex", alignItems: "center", gap: 8, padding: "2px 12px" },
-  logTime:  { color: "var(--text-muted)", minWidth: 68 },
-  logBadge: { borderRadius: 3, padding: "1px 5px", fontSize: 9, fontWeight: 700, letterSpacing: "0.06em", minWidth: 24, textAlign: "center" },
+  // Event log: two side-by-side columns, IN | OUT
+  log:        { flex: 1, display: "flex", flexDirection: "row", background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden", minHeight: 0 },
+  logCol:     { flex: 1, display: "flex", flexDirection: "column", minWidth: 0, minHeight: 0 },
+  logDivider: { width: 1, background: "var(--border)", flexShrink: 0 },
+  logHeader:  { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 10px", borderBottom: "1px solid var(--border)", fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", flexShrink: 0 },
+  logDot:     { width: 7, height: 7, borderRadius: "50%", display: "inline-block" },
+  logBody:    { flex: 1, overflowY: "auto", padding: "4px 0", fontFamily: "var(--font-mono)", fontSize: 11, minHeight: 0 },
+  logEmpty:   { color: "var(--text-muted)", padding: "16px 10px" },
+  logRow:     { display: "flex", alignItems: "center", gap: 8, padding: "2px 10px" },
+  logTime:    { color: "var(--text-muted)", minWidth: 60, flexShrink: 0 },
 
-  heatPage: { flex: 1, display: "flex", flexDirection: "column", gap: 10, minHeight: 0 },
-  heatHeader: { display: "flex", alignItems: "center", gap: 16, flexShrink: 0 },
-  heatTitle: { fontSize: 14, fontWeight: 600, color: "var(--text-pri)" },
-  heatSub: { fontSize: 12, color: "var(--text-muted)" },
-  heatCanvas: {
-    flex: 1, background: "var(--bg-surface)", border: "1px solid var(--border)",
-    borderRadius: 8, overflow: "hidden", position: "relative", minHeight: 0,
+  // Clocks
+  clock:      { display: "flex", flexDirection: "column", alignItems: "flex-end", lineHeight: 1.15, marginLeft: 4 },
+  clockDate:  { fontSize: 10, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.05em" },
+  clockTime:  { fontSize: 18, fontWeight: 700, fontFamily: "var(--font-mono)", color: "var(--text-pri)", fontVariantNumeric: "tabular-nums" },
+  clockBadge: {
+    position: "absolute", top: 8, right: 8, zIndex: 2,
+    background: "rgba(0,0,0,0.6)", borderRadius: 4, padding: "2px 7px",
+    fontSize: 11, fontWeight: 600, fontFamily: "var(--font-mono)", color: "#fff",
+    fontVariantNumeric: "tabular-nums", letterSpacing: "0.03em",
   },
-  gridOverlay: {
-    position: "absolute", inset: 0,
-    backgroundImage: `linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px)`,
-    backgroundSize: `${100 / GRID_COLS}% ${100 / GRID_ROWS}%`,
-    opacity: 0.18, pointerEvents: "none",
+
+  // Demo test
+  testStart: { borderColor: "var(--accent)", color: "var(--accent)", fontWeight: 600 },
+  testStop:  { borderColor: "var(--warning)", color: "var(--warning)", fontWeight: 600, background: "var(--warning-soft)" },
+  testBanner: {
+    display: "flex", justifyContent: "space-between", alignItems: "center",
+    background: "var(--warning-soft)", border: "1px solid var(--warning)",
+    borderRadius: "var(--radius-sm)", padding: "7px 12px", fontSize: 12,
+    color: "var(--warning)", flexShrink: 0,
   },
+  testSince: { fontSize: 11, fontFamily: "var(--font-mono)", opacity: 0.85 },
 };

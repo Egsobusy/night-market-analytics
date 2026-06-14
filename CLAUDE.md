@@ -21,10 +21,76 @@ Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Full stack verif
 - Pipeline ~106 fps across 4 sources (1 file + 3 remote RTSP cams); crossings → MQTT →
   Postgres → WebSocket → dashboards, all real data.
 
-### How to run (after `docker compose up -d`, backend on host:8000, frontend on :3000)
+### How to run — fully containerized, survives reboots
 ```bash
-./scripts/start_pipeline.sh [yolo26|rtdetr] [bytetrack|nvdcf]
+docker compose up -d        # postgres, mosquitto, mediamtx, backend, frontend, deepstream
 ```
+Everything (including the pipeline, via `deepstream_app/run_edge.sh`) starts
+automatically with `restart: unless-stopped` — after a host reboot the whole
+stack comes back by itself (Docker service is boot-enabled). Frontend: :3000,
+backend API: :8000. Model/tracker via env: `NM_MODEL=yolo26|rtdetr`,
+`NM_TRACKER=bytetrack|nvdcf` (then `docker compose up -d deepstream`).
+
+**Adding/changing cameras**: edit in the UI (Cameras page), then
+`docker compose restart deepstream`. MediaMTX pulls `cam0–cam3` **eagerly** (no
+sourceOnDemand — on-demand was flaky when all four players connected at once) so
+they're always ready; a wildcard path pulls any *additional* camera name on
+demand. Engines are built with max batch 8 → up to 8 cameras; beyond that
+rebuild with a larger `--maxShapes`.
+
+**Per-camera proof toggle**: each camera has a `capture` flag (Cameras page
+"Proof" column, hot-reloads on the edge within 5 s — no restart). The capture
+RGBA converter is only built when ≥1 camera has capture on at startup; adding
+the converter for a camera that started with capture off needs a restart.
+
+**Model + per-class thresholds (Settings page)**: model (`yolo26`/`rtdetr`) and a
+per-class confidence threshold (person/car/motorcycle) are stored in the
+`pipeline_settings` singleton table (`GET`/`PUT /api/settings`) and edited on the
+admin-only **Settings** page. The edge poller fetches them alongside lines/capture
+every 5 s. **Thresholds are enforced live in the analytics probe** — objects below
+their class threshold are removed from the frame meta (`nvds_remove_obj_meta_from_frame`)
+so box, count and heatmap agree; a negative confidence (shadow-tracked) is kept. The
+nvinfer `pre-cluster-threshold` is now just a low floor (0.20) in `config_infer_*.txt`;
+keep it below the smallest UI threshold. **A model change can't hot-swap a live
+TensorRT engine** — the poller calls `loop.quit()` (never `sys.exit` in a GLib
+callback) and `run_edge.sh` now loops (was `exec`) so `main.py --from-backend` relaunches
+and re-reads the model from the backend. `NM_MODEL` is only the boot fallback.
+
+**Demo Test board**: the camera detail view has a ▶ Test button that opens a
+zeroed live board (IN/OUT/Net + split event log) counting only crossings after
+it starts — purely frontend, for demoing counting correctness without the
+persisted 24 h totals.
+
+**Heatmaps are per camera** (`night-market/heatmap` carries `stream_id`; one
+`HeatmapAccumulator` per source). A single global grid mixing all cameras'
+scenes is meaningless noise — do not regress this.
+
+**Historical heatmap + weather**: the Heatmap page is now a **static, traditional
+heatmap** (no video, not realtime) aggregated over a chosen time range and
+filterable by weather. The backend `mqtt_consumer` accumulates the per-camera
+`night-market/heatmap` grids and a `heatmap_flusher` task persists one summed row
+per camera per minute into `heatmap_snapshots` (30-day retention); `GET
+/api/heatmap?stream_id=&start=&end=&weather=` sums them. **Weather** is auto-logged
+from **Open-Meteo** (no API key; `NM_WEATHER_LAT/LON`, default Phú Quốc) by a backend
+poller into `weather_records` as time intervals (`end_time IS NULL` = current);
+`GET /api/weather/current|history`. Any timestamped endpoint takes an optional
+`weather` param via `analytics._weather_clause` (EXISTS-join on the intervals) —
+wired into BI + Data + heatmap. Model + per-class thresholds are on the **Settings**
+page; thresholds are now **typed numeric inputs** (0.20–0.95), not sliders.
+
+**Proof snapshots** (the "Proof" tab): on each counted crossing the probe reads
+the RGBA frame via `pyds.get_nvds_buf_surface` (needs the `capture-conv`
+nvvideoconvert with `nvbuf-memory-type=3` CUDA-unified before the probe — dGPU
+default device memory is not host-mappable), crops the bbox + line, annotates
+IN(green)/OUT(red) + class, and writes a JPEG to the shared `./captures` volume
+(ring-buffer ≤200/cam, throttled ≥0.25 s/cam). Path rides the crossing event →
+`crossing_snapshots` table; backend serves `/captures` static; gallery polls
+`/api/snapshots` and live-prepends from the WS. Capture self-disables (never
+crashes the pipeline) if the surface is unmappable. Toggle with `NM_CAPTURE=0`.
+
+Dev mode: run backend on host (`uvicorn main:app` in `backend/`, needs
+`POSTGRES_HOST=localhost MQTT_BROKER_HOST=localhost`) + `npm run dev` in
+`frontend/`; stop the containerized pair first (ports 8000/3000).
 
 ### What needs to happen on Linux (first-time setup)
 
@@ -116,6 +182,6 @@ After `git clone`, three things are missing from the repo and must be built/copi
   the same `(-dy, dx)` formula — keep all three in sync.
 - Crossings count only when the movement segment intersects the **drawn segment**
   (`VirtualLine.crossing_param`), never the infinite line.
-- Heatmap grid is **windowed**: probe calls `heatmap.reset()` after each publish (frontend does max+decay; a cumulative grid saturates).
+- Heatmap grid is **windowed on the edge**: the probe calls `heatmap.reset()` after each publish so each MQTT message is a ~1 s delta. The backend sums those deltas per minute into `heatmap_snapshots`; the Heatmap page aggregates a chosen range from there (no longer the old realtime max+decay canvas).
 - Crossing state is evicted only after `TrackRegistry` grace frames (survives brief occlusions); `LineCrossingTracker.prune()` caps memory.
 - Edge `AppConfig` and backend consumer share `NM_MUXER_W/H` for the coordinate space — no hardcoded resolution literals.

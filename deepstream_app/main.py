@@ -68,6 +68,7 @@ from analytics import (  # noqa: E402
     VirtualLine,
     load_lines,
 )
+from captures import CaptureStore, annotate_crossing  # noqa: E402
 from config import AppConfig  # noqa: E402
 
 logging.basicConfig(
@@ -90,6 +91,9 @@ DS_LIB = "/opt/nvidia/deepstream/deepstream/lib"
 TRACKER_LIB = f"{DS_LIB}/libnvds_nvmultiobjecttracker.so"
 SGIE_ENGINE = "/app/models/sgie/model.engine"
 RTSP_SERVER_PORT = "8556"  # DeepStream-internal RTSP server; MediaMTX pulls from here
+
+# Finetuned model class ids → readable names (yolo26m + rtdetr share this mapping).
+CLASS_NAMES = {0: "car", 1: "motorcycle", 2: "person"}
 
 
 # =============================================================================
@@ -162,72 +166,45 @@ class MQTTPublisher:
 
 
 # =============================================================================
-# OSD overlay — draw counting lines + IN/OUT tallies into the video itself
+# Crossing snapshot encoding (proof images)
 # =============================================================================
 
-def _draw_lines_overlay(
-    batch_meta,
-    frame_meta,
-    lines: List[VirtualLine],
-    counts: Dict[str, Dict[str, int]],
-    muxer_w: int,
-    muxer_h: int,
-) -> None:
-    """Attach display meta so nvdsosd burns the lines into the egress video.
+def _encode_crossing_crop(
+    frame_bgr, rect_xywh, line: VirtualLine, direction: str, label: str,
+    muxer_w: int, muxer_h: int, quality: int,
+):
+    """Annotate the crop and JPEG-encode it → bytes (or None)."""
+    import cv2  # lazy — edge container only
+    p1 = (line.p1[0] * muxer_w, line.p1[1] * muxer_h)
+    p2 = (line.p2[0] * muxer_w, line.p2[1] * muxer_h)
+    crop = annotate_crossing(frame_bgr, rect_xywh, p1, p2, direction, label)
+    if crop is None:
+        return None
+    ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if ok else None
 
-    Per line: the segment itself, a short normal tick at the midpoint showing
-    the IN direction, and a text label "<id>  IN n | OUT n".
-    """
-    if not lines:
-        return
 
-    display_meta = None
-    used_lines = used_texts = 0
-
-    for vline in lines:
-        # A display meta holds max 16 line/text params; each counting line
-        # needs 2 line params + 1 text, so start a fresh meta when near full.
-        if display_meta is None or used_lines > 13 or used_texts > 14:
-            display_meta = pyds.nvds_acquire_display_meta_from_pool(batch_meta)
-            display_meta.num_lines = 0
-            display_meta.num_labels = 0
-            pyds.nvds_add_display_meta_to_frame(frame_meta, display_meta)
-            used_lines = used_texts = 0
-
-        x1, y1 = vline.p1[0] * muxer_w, vline.p1[1] * muxer_h
-        x2, y2 = vline.p2[0] * muxer_w, vline.p2[1] * muxer_h
-
-        seg = display_meta.line_params[used_lines]
-        seg.x1, seg.y1, seg.x2, seg.y2 = int(x1), int(y1), int(x2), int(y2)
-        seg.line_width = 3
-        seg.line_color.set(0.31, 0.56, 0.97, 1.0)   # #4f8ef7
-        used_lines += 1
-
-        # Normal (-dy, dx) points to the IN side (positive cross-product side).
-        dx, dy = x2 - x1, y2 - y1
-        length = max((dx * dx + dy * dy) ** 0.5, 1e-6)
-        nx, ny = -dy / length, dx / length
-        mx, my = (x1 + x2) * 0.5, (y1 + y2) * 0.5
-        tick = display_meta.line_params[used_lines]
-        tick.x1, tick.y1 = int(mx), int(my)
-        tick.x2, tick.y2 = int(mx + nx * 40), int(my + ny * 40)
-        tick.line_width = 3
-        tick.line_color.set(0.22, 0.63, 0.41, 1.0)  # green — IN direction
-        used_lines += 1
-        display_meta.num_lines = used_lines
-
-        c = counts.get(vline.line_id, {"in": 0, "out": 0})
-        label = display_meta.text_params[used_texts]
-        label.display_text = f"{vline.line_id}  IN {c['in']} | OUT {c['out']}"
-        label.x_offset = max(0, min(int(mx) + 8, muxer_w - 280))
-        label.y_offset = max(0, min(int(my) - 34, muxer_h - 30))
-        label.font_params.font_name = "Sans"
-        label.font_params.font_size = 14
-        label.font_params.font_color.set(1.0, 1.0, 1.0, 1.0)
-        label.set_bg_clr = 1
-        label.text_bg_clr.set(0.0, 0.0, 0.0, 0.55)
-        used_texts += 1
-        display_meta.num_labels = used_texts
+def _capture_event(evt, rect, frame_bgr, lines, cfg, store, stream_name, track_id):
+    """Encode + store a proof image for one crossing event. Returns relpath/None."""
+    if frame_bgr is None:
+        return None
+    line = next((l for l in lines if l.line_id == evt["line_id"]), None)
+    if line is None:
+        return None
+    label = f"{evt.get('class', '?')} #{track_id}"
+    jpeg = _encode_crossing_crop(
+        frame_bgr, (rect.left, rect.top, rect.width, rect.height),
+        line, evt["direction"], label, cfg.muxer_w, cfg.muxer_h, cfg.capture_jpeg_quality,
+    )
+    if not jpeg:
+        return None
+    ts = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%S_%f")[:-3]
+    basename = f"{ts}_{track_id}_{evt['direction']}.jpg"
+    try:
+        return store.store(stream_name, jpeg, basename)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("snapshot store failed: %s", exc)
+        return None
 
 
 # =============================================================================
@@ -237,20 +214,36 @@ def _draw_lines_overlay(
 def make_analytics_probe(
     cfg: AppConfig,
     mqtt_pub: MQTTPublisher,
-    heatmap: HeatmapAccumulator,
+    heatmaps: Dict[int, HeatmapAccumulator],
     crossing: LineCrossingTracker,
     registry: TrackRegistry,
     stats: StatsCollector,
     stream_names: List[str] | None = None,
+    capture_store: "CaptureStore | None" = None,
+    capture_streams: "set | None" = None,
+    thresholds: "dict | None" = None,
 ):
-    """Factory → BUFFER pad-probe callback attached to the batched buffer."""
+    """Factory → BUFFER pad-probe callback attached to the batched buffer.
+
+    ``heatmaps`` is one accumulator per source — a single global grid would
+    overlay the densities of unrelated scenes into meaningless noise.
+
+    ``thresholds`` is a mutable {class_name: min_confidence} dict (e.g.
+    {"person": 0.45}). Objects below their class threshold are removed from the
+    frame meta so the drawn OSD box, counting and heatmap all agree. The dict is
+    mutated in place by the hot-reload poller, so threshold changes apply live.
+    """
 
     _names: List[str] = list(stream_names or [])
+    _thresholds = thresholds if thresholds is not None else {}
 
     def _name(src_id: int) -> str:
         return _names[src_id] if src_id < len(_names) else f"src_{src_id}"
 
     state = {"batch_idx": 0}
+    class_hist: Dict[str, int] = {}
+    capture_off = {"v": capture_store is None}   # disables itself if surface unmappable
+    _capture_streams = capture_streams if capture_streams is not None else set()
 
     def _probe(pad, info, _user_data) -> Gst.PadProbeReturn:
         buf = info.get_buffer()
@@ -286,6 +279,29 @@ def make_analytics_probe(
             # native resolution differs from the muxer.
             frame_w = cfg.muxer_w
             frame_h = cfg.muxer_h
+            heatmap = heatmaps.setdefault(
+                src_id, HeatmapAccumulator(cfg.heatmap_rows, cfg.heatmap_cols)
+            )
+            stream_name = _name(src_id)
+
+            # Lazy per-frame BGR copy — only fetched if a crossing on this frame
+            # actually needs a proof image, so non-crossing frames pay nothing.
+            frame_cache = {"bgr": None, "tried": False}
+
+            def _frame_bgr():
+                if frame_cache["bgr"] is None and not frame_cache["tried"]:
+                    frame_cache["tried"] = True
+                    try:
+                        import cv2
+                        import numpy as np
+                        surf = pyds.get_nvds_buf_surface(hash(buf), frame_meta.batch_id)
+                        frame_cache["bgr"] = cv2.cvtColor(
+                            np.array(surf, copy=True, order="C"), cv2.COLOR_RGBA2BGR
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        log.warning("Snapshot surface unavailable (%s) — disabling captures", exc)
+                        capture_off["v"] = True
+                return frame_cache["bgr"]
 
             l_obj = frame_meta.obj_meta_list
             while l_obj is not None:
@@ -294,6 +310,20 @@ def make_analytics_probe(
                 except StopIteration:
                     break
 
+                # Advance the cursor first so we can safely remove this node.
+                l_next = l_obj.next
+
+                obj_class = CLASS_NAMES.get(obj.class_id, f"class{obj.class_id}")
+                # Live per-class confidence gate (hot-reloaded). Drop the object
+                # from the frame entirely so the OSD box, counting and heatmap
+                # agree. A negative confidence marks a shadow-tracked object (no
+                # detection this frame) — keep it so tracks survive occlusions.
+                thr = _thresholds.get(obj_class, 0.0)
+                if thr > 0.0 and 0.0 <= obj.confidence < thr:
+                    pyds.nvds_remove_obj_meta_from_frame(frame_meta, obj)
+                    l_obj = l_next
+                    continue
+
                 n_objects += 1
                 rect = obj.rect_params
                 cx = rect.left + rect.width * 0.5
@@ -301,12 +331,24 @@ def make_analytics_probe(
                 norm_x = min(1.0, max(0.0, cx / frame_w))
                 norm_y = min(1.0, max(0.0, cy / frame_h))
                 track_id = obj.object_id
+                class_hist[obj_class] = class_hist.get(obj_class, 0) + 1
 
                 heatmap.update(norm_x, norm_y)
-                crossing_events.extend(
-                    crossing.update(src_id, track_id, norm_x, norm_y, batch_idx)
-                )
+                events = crossing.update(src_id, track_id, norm_x, norm_y, batch_idx, obj_class)
                 registry.mark_seen(src_id, track_id, batch_idx)
+
+                # Proof snapshot: capture this object's crop at the crossing frame
+                # (only for cameras with capture enabled).
+                if (events and not capture_off["v"] and stream_name in _capture_streams
+                        and capture_store.ready(stream_name)):
+                    snap = _capture_event(
+                        events[0], rect, _frame_bgr(), crossing.lines_for(src_id),
+                        cfg, capture_store, stream_name, track_id,
+                    )
+                    if snap:
+                        for e in events:
+                            e["snapshot"] = snap
+                crossing_events.extend(events)
 
                 if publish_heatmap:
                     analytics_batch.append({
@@ -320,17 +362,13 @@ def make_analytics_probe(
                         },
                     })
 
-                try:
-                    l_obj = l_obj.next
-                except StopIteration:
-                    break
+                l_obj = l_next
 
-            # Burn counting lines + IN/OUT tallies into the egress video
-            _draw_lines_overlay(
-                batch_meta, frame_meta,
-                crossing.lines_for(src_id), crossing.counts_for(src_id),
-                cfg.muxer_w, cfg.muxer_h,
-            )
+            # NOTE: counting lines + IN/OUT tallies are drawn by the frontend as
+            # a crisp SVG overlay (components/LineOverlay.jsx). We deliberately do
+            # NOT also burn them into the video here — two overlapping renders of
+            # the same line looked like a ghost/duplicate. nvdsosd still draws the
+            # detection bounding boxes.
 
             try:
                 l_frame = l_frame.next
@@ -348,24 +386,28 @@ def make_analytics_probe(
             evt["stream_name"] = _name(evt["source_id"])
             mqtt_pub.publish(f"{cfg.topic_prefix}/events/{evt['direction']}", evt, qos=1)
             log.info(
-                "crossing | line=%-16s dir=%-3s track=%d src=%s",
-                evt["line_id"], evt["direction"], evt["track_id"], evt["stream_name"],
+                "crossing | line=%-16s dir=%-3s class=%-10s track=%d src=%s",
+                evt["line_id"], evt["direction"], evt.get("class", "?"),
+                evt["track_id"], evt["stream_name"],
             )
 
-        # ── Publish heatmap snapshot, then RESET the window (Phase 1.1) ─────
+        # ── Publish per-camera heatmap snapshots, then RESET each window ────
         if publish_heatmap:
-            mqtt_pub.publish(
-                f"{cfg.topic_prefix}/heatmap",
-                {
-                    "frame": batch_idx,
-                    "timestamp": time.time(),
-                    "rows": heatmap.rows,
-                    "cols": heatmap.cols,
-                    "grid": heatmap.snapshot(),
-                },
-                qos=0,
-            )
-            heatmap.reset()
+            now = time.time()
+            for src_id, heatmap in heatmaps.items():
+                mqtt_pub.publish(
+                    f"{cfg.topic_prefix}/heatmap",
+                    {
+                        "stream_id": _name(src_id),
+                        "frame": batch_idx,
+                        "timestamp": now,
+                        "rows": heatmap.rows,
+                        "cols": heatmap.cols,
+                        "grid": heatmap.snapshot(),
+                    },
+                    qos=0,
+                )
+                heatmap.reset()
 
         # ── Publish per-object analytics payloads (direct, bypasses nvmsgbroker) ─
         if analytics_batch:
@@ -389,12 +431,14 @@ def make_analytics_probe(
         stats.record(frames=n_frames, objects=n_objects, crossings=len(crossing_events))
         snap = stats.maybe_emit()
         if snap is not None:
+            hist = " ".join(f"{k}={v}" for k, v in sorted(class_hist.items())) or "none"
             log.info(
                 "stats | fps=%.1f frames=%d obj/frame=%.2f crossings=%d "
-                "tracks=%d state=%d",
+                "tracks=%d state=%d | detections: %s",
                 snap["fps"], snap["frames"], snap["avg_objects_per_frame"],
-                snap["crossings"], len(registry), len(crossing),
+                snap["crossings"], len(registry), len(crossing), hist,
             )
+            class_hist.clear()
 
         return Gst.PadProbeReturn.OK
 
@@ -514,10 +558,16 @@ def _build_egress_branch(
         raise RuntimeError(f"demux.src_{index} → q-out-{index} link failed")
     _link(q, conv, osd)
 
-    # Leaky queue between OSD and encoder — isolates the RTSP egress chain from
-    # the analytics path so backpressure from the encoder can't stall the probe.
+    # Queue between OSD and encoder — isolates the RTSP egress chain from the
+    # analytics path so encoder backpressure can't stall the probe. A slightly
+    # deeper buffer (limited by count only) absorbs transient encode bursts so
+    # motion stays smooth instead of dropping frames (which looks like the
+    # bounding box lagging the object). leaky=2 still drops the OLDEST frame if
+    # it ever truly backs up, so latency can't grow unbounded.
     q_enc = _elem(pipeline, "queue", f"q-enc-{index}")
-    q_enc.set_property("max-size-buffers", 5)
+    q_enc.set_property("max-size-buffers", 12)
+    q_enc.set_property("max-size-time", 0)
+    q_enc.set_property("max-size-bytes", 0)
     q_enc.set_property("leaky", 2)
     _link(osd, q_enc)
 
@@ -549,7 +599,7 @@ def _build_egress_branch(
     _link(q_enc, conv_enc, encoder, rtppay, udpsink)
 
 
-def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
+def build_pipeline(args, cfg: AppConfig, probe_fn, capture_active: bool = False) -> tuple:
     sources: List[str] = args.source
     n = len(sources)
     stream_names = _resolve_stream_names(args.stream_name, n)
@@ -600,12 +650,25 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
         log.warning("SGIE engine not found at %s — skipping secondary classifier", SGIE_ENGINE)
         _link(mux, pgie, tracker, q_analytics)
 
+    # ── Capture converter: RGBA in CUDA-unified memory so the probe can read
+    #    pixels via pyds.get_nvds_buf_surface for proof snapshots. Only added
+    #    when capture is enabled; otherwise the probe sits on q-analytics (NV12).
+    tail = q_analytics
+    if capture_active:
+        cap_conv = _elem(p, "nvvideoconvert", "capture-conv")
+        cap_conv.set_property("nvbuf-memory-type", 3)   # 3 = NVBUF_MEM_CUDA_UNIFIED (host-accessible)
+        cap_caps = _elem(p, "capsfilter", "capture-caps")
+        cap_caps.set_property("caps", Gst.Caps.from_string("video/x-raw(memory:NVMM), format=RGBA"))
+        _link(q_analytics, cap_conv, cap_caps)
+        tail = cap_caps
+        log.info("Capture converter active (RGBA/unified) — crossing snapshots enabled")
+
     # ── Attach analytics probe to the batched buffer ───────────────────────
-    src_pad = q_analytics.get_static_pad("src")
+    src_pad = tail.get_static_pad("src")
     if src_pad is None:
-        raise RuntimeError("Cannot acquire q-analytics src pad")
+        raise RuntimeError("Cannot acquire analytics-probe src pad")
     src_pad.add_probe(Gst.PadProbeType.BUFFER, probe_fn, 0)
-    log.info("Analytics probe attached → q-analytics:src (batched)")
+    log.info("Analytics probe attached → %s:src (batched)", tail.get_name())
 
     # ── Egress: drain (--no-rtsp) or demux → per-source OSD + RTSP ─────────
     rtsp_server = None
@@ -616,11 +679,11 @@ def build_pipeline(args, cfg: AppConfig, probe_fn) -> tuple:
         q_drain = _elem(p, "queue", "q-drain")
         q_drain.set_property("max-size-buffers", 10)
         q_drain.set_property("leaky", 2)
-        _link(q_analytics, q_drain, sink_drain)
+        _link(tail, q_drain, sink_drain)
     else:
         q_demux = _elem(p, "queue", "q-demux")
         demux = _elem(p, "nvstreamdemux", "demux")
-        _link(q_analytics, q_demux, demux)
+        _link(tail, q_demux, demux)
 
         for i, name in enumerate(stream_names):
             demux_pad = demux.get_request_pad(f"src_{i}")
@@ -731,6 +794,26 @@ def _build_lines_by_source(cameras_data: list, stream_names: List[str]) -> Dict[
     return result
 
 
+# Default per-class thresholds used when the backend is unreachable at startup.
+_DEFAULT_THRESHOLDS = {"person": 0.45, "car": 0.40, "motorcycle": 0.40}
+
+
+def _fetch_settings_from_backend(backend_url: str) -> dict:
+    """Fetch the pipeline settings (model + per-class thresholds). Raises on failure."""
+    url = f"{backend_url.rstrip('/')}/api/settings"
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        return json.loads(resp.read())
+
+
+def _thresholds_from_settings(settings: dict) -> Dict[str, float]:
+    """Map the settings payload → {class_name: min_confidence}."""
+    return {
+        "person": float(settings.get("thr_person", _DEFAULT_THRESHOLDS["person"])),
+        "car": float(settings.get("thr_car", _DEFAULT_THRESHOLDS["car"])),
+        "motorcycle": float(settings.get("thr_motorcycle", _DEFAULT_THRESHOLDS["motorcycle"])),
+    }
+
+
 def _fetch_cameras_from_backend(backend_url: str) -> list:
     """Fetch enabled cameras from backend /api/cameras/active.
 
@@ -753,6 +836,10 @@ def main() -> None:
     log.info("GStreamer initialised (%s)", Gst.version_string())
 
     # ── Resolve sources: --from-backend or explicit --source args ─────────
+    # thresholds: per-class confidence gate enforced live in the probe. Empty in
+    # --source/CLI mode (rely on the nvinfer config); populated from the backend
+    # Settings page in --from-backend mode and hot-reloaded by the poller.
+    thresholds: Dict[str, float] = {}
     if args.from_backend:
         try:
             cameras_data = _fetch_cameras_from_backend(cfg.backend_url)
@@ -765,12 +852,25 @@ def main() -> None:
             sys.exit(1)
         args.source = [c["uri"] for c in cameras_data]
         args.stream_name = [c["name"] for c in cameras_data]
+
+        # Pipeline settings (model + thresholds). Non-fatal: fall back to the
+        # --model arg and default thresholds if the backend has none yet.
+        try:
+            settings = _fetch_settings_from_backend(cfg.backend_url)
+            if settings.get("model") in PGIE_CONFIGS:
+                args.model = settings["model"]
+            thresholds = _thresholds_from_settings(settings)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Settings fetch failed (%s) — using model=%s, default thresholds",
+                        exc, args.model)
+            thresholds = dict(_DEFAULT_THRESHOLDS)
+        log.info("Settings: model=%s thresholds=%s", args.model, thresholds)
     elif not args.source:
         log.error("Either --from-backend or at least one --source is required")
         sys.exit(1)
 
     stream_names = _resolve_stream_names(getattr(args, "stream_name", None), len(args.source))
-    heatmap = HeatmapAccumulator(cfg.heatmap_rows, cfg.heatmap_cols)
+    heatmaps: Dict[int, HeatmapAccumulator] = {}
     if args.from_backend:
         initial_map = _build_lines_by_source(cameras_data, stream_names)
         crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map)
@@ -783,10 +883,35 @@ def main() -> None:
     mqtt_pub = MQTTPublisher(cfg.mqtt_host, cfg.mqtt_port)
     mqtt_pub.connect()
 
-    probe_fn = make_analytics_probe(cfg, mqtt_pub, heatmap, crossing, registry, stats, stream_names)
+    # Per-camera proof capture: only cameras with capture=true store snapshots.
+    # In --source mode (no backend) every camera captures by default.
+    capture_streams: set = set()
+    if args.from_backend:
+        capture_streams = {c["name"] for c in cameras_data if c.get("capture", True)}
+    else:
+        capture_streams = set(stream_names)
+
+    capture_store = None
+    capture_active = cfg.capture_enabled and bool(capture_streams)
+    if capture_active:
+        capture_store = CaptureStore(
+            cfg.capture_dir,
+            max_per_cam=cfg.capture_max_per_cam,
+            min_interval_s=cfg.capture_min_interval_s,
+        )
+        log.info("Crossing snapshots → %s for %s (≤%d/cam, ≥%.2fs apart)",
+                 cfg.capture_dir, sorted(capture_streams),
+                 cfg.capture_max_per_cam, cfg.capture_min_interval_s)
+    elif cfg.capture_enabled:
+        log.info("Crossing snapshots disabled — no camera has capture enabled")
+
+    probe_fn = make_analytics_probe(
+        cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names,
+        capture_store, capture_streams, thresholds,
+    )
 
     try:
-        pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn)
+        pipeline, rtsp_server = build_pipeline(args, cfg, probe_fn, capture_active)
     except RuntimeError as exc:
         log.error("Pipeline build failed: %s", exc)
         mqtt_pub.disconnect()
@@ -834,6 +959,30 @@ def main() -> None:
                     crossing.set_lines(new_map)
                     _last_lines_hash["h"] = h
                     log.info("Lines hot-reloaded: %s", {k: [l.line_id for l in v] for k, v in new_map.items()})
+                # Per-camera capture toggle hot-reload (mutate the set in place so
+                # the probe closure sees it). Adding the converter for a camera
+                # that started with capture off still needs a restart.
+                new_cap = {c["name"] for c in cameras_data if c.get("capture", True)}
+                if new_cap != capture_streams:
+                    capture_streams.clear()
+                    capture_streams.update(new_cap)
+                    log.info("Capture cameras hot-reloaded: %s", sorted(capture_streams))
+
+                # Settings: thresholds hot-reload in place; a model change can't
+                # hot-swap a live TensorRT engine, so quit the loop cleanly and
+                # let run_edge.sh relaunch with the new model (re-read at startup).
+                settings = _fetch_settings_from_backend(cfg.backend_url)
+                new_thr = _thresholds_from_settings(settings)
+                if new_thr != thresholds:
+                    thresholds.clear()
+                    thresholds.update(new_thr)
+                    log.info("Thresholds hot-reloaded: %s", thresholds)
+                new_model = settings.get("model")
+                if new_model in PGIE_CONFIGS and new_model != args.model:
+                    log.info("Model change %s → %s — reloading pipeline (TRT engine swap)",
+                             args.model, new_model)
+                    loop.quit()
+                    return False  # stop this timer; process exits → run_edge relaunch
             except Exception as exc:
                 log.warning("Lines poll failed: %s", exc)
             return True  # keep GLib timer running

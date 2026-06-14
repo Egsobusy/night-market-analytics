@@ -61,16 +61,17 @@ class VirtualLine:
     draws this normal as the IN arrow so the convention is visible to the user.
     """
 
-    __slots__ = ("line_id", "p1", "p2")
+    __slots__ = ("line_id", "p1", "p2", "_len")
 
     # Tolerance beyond the segment endpoints (fraction of segment length) so a
     # person crossing exactly at an endpoint is not lost to float jitter.
-    ENDPOINT_SLACK = 0.02
+    ENDPOINT_SLACK = 0.05
 
     def __init__(self, line_id: str, x1: float, y1: float, x2: float, y2: float) -> None:
         self.line_id = line_id
         self.p1 = (x1, y1)
         self.p2 = (x2, y2)
+        self._len = max(((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5, 1e-9)
 
     def side(self, x: float, y: float) -> float:
         """Signed scalar (z-component of the cross product)."""
@@ -78,6 +79,25 @@ class VirtualLine:
             (self.p2[0] - self.p1[0]) * (y - self.p1[1])
             - (self.p2[1] - self.p1[1]) * (x - self.p1[0])
         )
+
+    def signed_distance(self, x: float, y: float) -> float:
+        """Perpendicular distance from the point to the line, signed by side.
+
+        Normalised by the segment length so the value is the true distance in
+        frame units [0,1] — this is what the crossing hysteresis band compares
+        against, independent of how long the drawn line is.
+        """
+        return self.side(x, y) / self._len
+
+    def projection_t(self, x: float, y: float) -> float:
+        """Where the point projects along P1→P2 (0 = P1, 1 = P2).
+
+        Used to check the crossing happened *within the drawn span*, not past
+        an endpoint — works for hysteresis (uses the current point, not a
+        movement segment).
+        """
+        dx, dy = self.p2[0] - self.p1[0], self.p2[1] - self.p1[1]
+        return ((x - self.p1[0]) * dx + (y - self.p1[1]) * dy) / (self._len * self._len)
 
     def crossing_param(self, ax: float, ay: float, bx: float, by: float) -> Optional[float]:
         """
@@ -119,20 +139,31 @@ class LineCrossingTracker:
     the dict far below it.
     """
 
+    # Hysteresis band (fraction of the frame). A track must be at least this far
+    # past the line — on the *new* side — before a crossing is confirmed. This
+    # is the fix for over-counting: a centroid jittering by a few pixels right
+    # on the line no longer produces a burst of alternating in/out events; the
+    # track has to genuinely move across.  ~1.5% of the frame ≈ 16 px at 1080p.
+    DEFAULT_BAND = 0.015
+
     def __init__(
         self,
         lines: Optional[List[VirtualLine]] = None,
         max_state: int = 5000,
         lines_by_source: Optional[Dict[int, List[VirtualLine]]] = None,
+        band: float = DEFAULT_BAND,
     ) -> None:
         # lines_by_source takes priority; lines is the global fallback for all sources
         self._global_lines: List[VirtualLine] = list(lines or [])
         self._lines_by_source: Dict[int, List[VirtualLine]] = dict(lines_by_source or {})
         self.max_state = max_state
-        # key -> (last_side, last_x, last_y, last_frame)
-        self._state: Dict[Tuple[int, int, str], Tuple[float, float, float, int]] = {}
-        # (source_id, line_id) -> {"in": n, "out": n} — cumulative since start
-        self._counts: Dict[Tuple[int, str], Dict[str, int]] = {}
+        self.band = band
+        # key -> (committed_side: -1|0|+1, last_frame: int)
+        #   committed_side is the side the track is *known* to be on; it only
+        #   changes once the track moves a full band past the line.
+        self._state: Dict[Tuple[int, int, str], Tuple[int, int]] = {}
+        # (source_id, line_id) -> {class -> {"in": n, "out": n}} — cumulative
+        self._counts: Dict[Tuple[int, str], Dict[str, Dict[str, int]]] = {}
 
     def set_lines(self, lines_by_source: Dict[int, List[VirtualLine]]) -> None:
         """Hot-swap line sets per source. Atomic dict replace — safe under the GIL."""
@@ -145,10 +176,10 @@ class LineCrossingTracker:
         }
         self._counts = {k: v for k, v in self._counts.items() if k in valid}
 
-    def counts_for(self, source_id: int) -> Dict[str, Dict[str, int]]:
-        """{line_id: {"in": n, "out": n}} for one source — for OSD display."""
+    def counts_for(self, source_id: int) -> Dict[str, Dict[str, Dict[str, int]]]:
+        """{line_id: {class: {"in": n, "out": n}}} for one source."""
         return {
-            line.line_id: self._counts.get((source_id, line.line_id), {"in": 0, "out": 0})
+            line.line_id: self._counts.get((source_id, line.line_id), {})
             for line in self._lines_for(source_id)
         }
 
@@ -168,51 +199,68 @@ class LineCrossingTracker:
         norm_x: float,
         norm_y: float,
         frame_idx: int,
+        obj_class: str = "person",
         timestamp: Optional[float] = None,
     ) -> List[Dict]:
         """
         Feed one centroid observation; return any crossing events produced.
 
+        Counting model (hysteresis)
+        ---------------------------
+        Each (track, line) remembers the *committed side* it is on. A crossing
+        is emitted only when the track moves at least ``band`` past the line
+        onto the other side **and** projects within the drawn segment span.
+        Tiny jitter around the line stays inside the band and is ignored — so
+        one real pass produces exactly one count, never a burst.
+
         Each event is a plain dict:
-          { line_id, direction, track_id, source_id, timestamp }
+          { line_id, direction, class, track_id, source_id, timestamp }
         """
         ts = time.time() if timestamp is None else timestamp
         events: List[Dict] = []
 
         for line in self._lines_for(source_id):
-            current = line.side(norm_x, norm_y)
+            d = line.signed_distance(norm_x, norm_y)
             key = (source_id, track_id, line.line_id)
-            prev_entry = self._state.get(key)
+            committed = self._state.get(key, (0, 0))[0]
 
-            if prev_entry is not None:
-                prev_side, prev_x, prev_y = prev_entry[0], prev_entry[1], prev_entry[2]
-                # Count a crossing only when: both sides are unambiguous, the
-                # sign flips, AND the movement segment intersects the drawn
-                # segment (not just the infinite line).  Exactly-on-the-line
-                # (0.0) is ignored so a track grazing the line does not emit
-                # spurious events.
-                if (
-                    prev_side != 0.0
-                    and current != 0.0
-                    and prev_side * current < 0
-                    and line.crossing_param(prev_x, prev_y, norm_x, norm_y) is not None
-                ):
-                    direction = "in" if current > 0 else "out"
-                    counts = self._counts.setdefault(
-                        (source_id, line.line_id), {"in": 0, "out": 0}
-                    )
-                    counts[direction] += 1
-                    events.append({
-                        "line_id": line.line_id,
-                        "direction": direction,
-                        "track_id": int(track_id),
-                        "source_id": int(source_id),
-                        "timestamp": ts,
-                    })
+            # Which side is the track *clearly* on now? None = inside the band.
+            if d > self.band:
+                clear_side = 1
+            elif d < -self.band:
+                clear_side = -1
+            else:
+                clear_side = 0
 
-            self._state[key] = (current, norm_x, norm_y, frame_idx)
+            if clear_side != 0:
+                if committed == 0:
+                    committed = clear_side          # first clear reading — arm, no count
+                elif clear_side != committed:
+                    # Genuine crossing onto the other side. Count it only if the
+                    # crossing point is within the drawn segment span.
+                    t = line.projection_t(norm_x, norm_y)
+                    within = -line.ENDPOINT_SLACK <= t <= 1.0 + line.ENDPOINT_SLACK
+                    committed = clear_side          # commit regardless (it did move)
+                    if within:
+                        direction = "in" if clear_side > 0 else "out"
+                        self._bump(source_id, line.line_id, obj_class, direction)
+                        events.append({
+                            "line_id": line.line_id,
+                            "direction": direction,
+                            "class": obj_class,
+                            "track_id": int(track_id),
+                            "source_id": int(source_id),
+                            "timestamp": ts,
+                        })
+
+            self._state[key] = (committed, frame_idx)
 
         return events
+
+    def _bump(self, source_id: int, line_id: str, obj_class: str, direction: str) -> None:
+        line_counts = self._counts.setdefault((source_id, line_id), {})
+        cls_counts = line_counts.setdefault(obj_class, {"in": 0, "out": 0})
+        cls_counts[direction] += 1
 
     def evict(self, source_id: int, track_id: int) -> None:
         """Drop all line state for a track that has left the scene."""

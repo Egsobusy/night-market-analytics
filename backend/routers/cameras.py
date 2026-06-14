@@ -62,6 +62,7 @@ async def create_camera(body: CameraCreate, db: AsyncSession = Depends(get_sessi
         uri=uri,
         type=_derive_type(uri),
         enabled=body.enabled,
+        capture=body.capture,
         sort_order=body.sort_order,
     )
     db.add(cam)
@@ -84,6 +85,8 @@ async def update_camera(
         cam.type = _derive_type(cam.uri)
     if body.enabled is not None:
         cam.enabled = body.enabled
+    if body.capture is not None:
+        cam.capture = body.capture
     if body.sort_order is not None:
         cam.sort_order = body.sort_order
     await db.commit()

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 import { fetchCameras, fetchCameraLines, saveCameraLines } from "../api/http";
 import StreamPlayer from "../components/StreamPlayer";
+import PageHeader from "../components/PageHeader";
 
 export default function LineEditorPage() {
   const [cameras, setCameras]   = useState([]);
@@ -150,12 +151,12 @@ export default function LineEditorPage() {
 
   return (
     <div style={s.page}>
-      <h2 style={s.heading}>Line Editor</h2>
-      <p style={s.note}>
-        Click two points to draw a directed counting line (P1→P2). The green <strong style={{ color: "#38a169" }}>IN</strong> arrow
-        shows which crossing direction counts as IN — flip P1/P2 (redraw the other way) to flip it.
-        Ctrl+Z to undo. Save when done — the edge pipeline reloads lines within 5 s.
-      </p>
+      <PageHeader
+        title="Line Editor"
+        subtitle={<>Click two points to draw a directed counting line (P1→P2). The green <strong style={{ color: "var(--success)" }}>IN</strong> arrow
+          shows which crossing direction counts as IN — redraw the other way to flip it.
+          Ctrl+Z to undo. Saved lines reach the cameras within 5 seconds.</>}
+      />
 
       <div style={s.row}>
         {/* Canvas */}
@@ -309,10 +310,10 @@ const s = {
   lineRow:    { display: "flex", alignItems: "center", gap: 8, padding: "8px 12px", borderBottom: "1px solid var(--border)" },
   lineIdInput:{ width: "100%", background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 4, padding: "3px 6px", color: "var(--text-pri)", fontSize: 12, fontFamily: "var(--font-mono)", marginBottom: 2 },
   coords:     { fontSize: 10, color: "var(--text-muted)", fontFamily: "var(--font-mono)" },
-  delBtn:     { flexShrink: 0, background: "#3b1a1a", border: "1px solid var(--danger)", borderRadius: 5, color: "var(--danger)", cursor: "pointer", fontSize: 11, padding: "5px 8px", fontWeight: 600 },
+  delBtn:     { flexShrink: 0, background: "var(--danger-soft)", border: "1px solid var(--danger)", borderRadius: 5, color: "var(--danger)", cursor: "pointer", fontSize: 11, padding: "5px 8px", fontWeight: 600 },
   actionRow:  { display: "flex", gap: 8 },
-  error:      { color: "var(--danger)", fontSize: 12, padding: "8px 12px", background: "#3b1a1a", borderRadius: 6 },
-  success:    { color: "var(--success)", fontSize: 12, padding: "8px 12px", background: "#1a3327", borderRadius: 6 },
+  error:      { color: "var(--danger)", fontSize: 12, padding: "8px 12px", background: "var(--danger-soft)", borderRadius: 6 },
+  success:    { color: "var(--success)", fontSize: 12, padding: "8px 12px", background: "var(--success-soft)", borderRadius: 6 },
   btnPrimary: { background: "var(--accent)", color: "#fff", border: "none", borderRadius: 6, padding: "9px 18px", fontWeight: 600, fontSize: 13, cursor: "pointer" },
   btnSm:      { background: "var(--bg-surface)", color: "var(--text-sec)", border: "1px solid var(--border)", borderRadius: 6, padding: "6px 12px", fontSize: 12, cursor: "pointer" },
 };

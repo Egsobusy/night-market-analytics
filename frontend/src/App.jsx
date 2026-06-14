@@ -10,6 +10,9 @@ import CamerasPage       from "./pages/CamerasPage";
 import AnalyticsDashboard from "./pages/AnalyticsDashboard";
 import LineEditorPage    from "./pages/LineEditorPage";
 import DataPage          from "./pages/DataPage";
+import CapturesPage      from "./pages/CapturesPage";
+import SettingsPage      from "./pages/SettingsPage";
+import WeatherPage       from "./pages/WeatherPage";
 import useWebSocket from "./hooks/useWebSocket";
 
 function AppShell() {
@@ -33,9 +36,12 @@ function AppShell() {
           <Route path="/bi"        element={<BIDashboard />} />
           <Route path="/analytics" element={<AnalyticsDashboard />} />
           <Route path="/safety"    element={<SafetyDashboard wsMsg={lastMsg} />} />
+          <Route path="/captures"  element={<CapturesPage wsMsg={lastMsg} />} />
           <Route path="/cameras"   element={<CamerasPage />} />
           <Route path="/lines"     element={<LineEditorPage />} />
           <Route path="/data"      element={<DataPage />} />
+          <Route path="/settings"  element={<SettingsPage />} />
+          <Route path="/weather"   element={<WeatherPage />} />
           <Route path="*"          element={<Navigate to="/" replace />} />
         </Routes>
       </main>

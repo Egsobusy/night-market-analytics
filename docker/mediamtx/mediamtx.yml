@@ -62,15 +62,26 @@ authInternalUsers:
       - action: pprof
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
-# cam0 / cam1: MediaMTX pulls from DeepStream's internal GstRtspServer.
-# VLC connects to rtsp://localhost:8554/cam0 as before.
+# cam0–cam3 are pulled EAGERLY (no sourceOnDemand) so they are always ready the
+# moment the dashboard opens — on-demand made them flaky when all four players
+# connected at once. The wildcard handles any *additional* camera name on demand
+# so adding a camera in the UI still needs no MediaMTX config change.
+# VLC: rtsp://localhost:8554/<camera-name>
 paths:
   cam0:
     source: rtsp://deepstream:8556/cam0
+    sourceOnDemand: no
   cam1:
     source: rtsp://deepstream:8556/cam1
+    sourceOnDemand: no
   cam2:
     source: rtsp://deepstream:8556/cam2
+    sourceOnDemand: no
   cam3:
     source: rtsp://deepstream:8556/cam3
-  "~.*": {}
+    sourceOnDemand: no
+  "~^(.+)$":
+    source: rtsp://deepstream:8556/$G1
+    sourceOnDemand: yes
+    sourceOnDemandStartTimeout: 20s
+    sourceOnDemandCloseAfter: 30s

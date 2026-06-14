@@ -135,9 +135,38 @@ def test_counts_accumulate_per_line():
     t.update(0, 2, 0.5, 0.7, frame_idx=3)
     t.update(0, 2, 0.5, 0.3, frame_idx=4)   # out
     counts = t.counts_for(0)
-    assert counts["centre"] == {"in": 1, "out": 2}
-    # other sources are independent and start at zero
-    assert t.counts_for(1) == {"centre": {"in": 0, "out": 0}}
+    assert counts["centre"]["person"] == {"in": 1, "out": 2}
+    # other sources are independent and start with no counts
+    assert t.counts_for(1) == {"centre": {}}
+
+
+def test_jitter_on_line_does_not_overcount():
+    """The core fix: a centroid wobbling right on the line must NOT rack up counts."""
+    t = LineCrossingTracker([CENTRE], band=0.02)
+    t.update(0, 1, 0.5, 0.3, frame_idx=1)           # arrive above → committed
+    # Wobble across the geometric line but all within the hysteresis band
+    evts = []
+    for i, y in enumerate([0.49, 0.51, 0.49, 0.51, 0.50, 0.49, 0.51], start=2):
+        evts += t.update(0, 1, 0.5, y, frame_idx=i)
+    assert evts == []                                # jitter ignored
+    # A genuine full crossing still counts exactly once
+    evts2 = t.update(0, 1, 0.5, 0.8, frame_idx=20)
+    assert len(evts2) == 1 and evts2[0]["direction"] == "in"
+
+
+def test_per_class_counts_independently():
+    t = LineCrossingTracker([CENTRE])
+    t.update(0, 1, 0.5, 0.3, 1, obj_class="car")
+    t.update(0, 1, 0.5, 0.7, 2, obj_class="car")        # car in
+    t.update(0, 2, 0.5, 0.3, 1, obj_class="person")
+    t.update(0, 2, 0.5, 0.7, 2, obj_class="person")     # person in
+    c = t.counts_for(0)["centre"]
+    assert c["car"] == {"in": 1, "out": 0}
+    assert c["person"] == {"in": 1, "out": 0}
+    # events carry the class
+    t.update(0, 3, 0.5, 0.3, 1, obj_class="motorcycle")
+    evt = t.update(0, 3, 0.5, 0.7, 2, obj_class="motorcycle")
+    assert evt[0]["class"] == "motorcycle"
 
 
 # ── TrackRegistry (occlusion-tolerant eviction) ──────────────────────────────

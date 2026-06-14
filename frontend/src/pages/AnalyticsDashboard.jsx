@@ -6,6 +6,7 @@ import {
 import {
   fetchHourlyTraffic, fetchTimeline, fetchDemographics, fetchZones, fetchCameras,
 } from "../api/http";
+import PageHeader from "../components/PageHeader";
 
 const COLORS = ["#4f8ef7", "#38a169", "#d69e2e", "#e53e3e", "#805ad5", "#dd6b20"];
 const TT = {
@@ -73,7 +74,10 @@ export default function AnalyticsDashboard() {
 
   return (
     <div style={s.page}>
-      <h2 style={s.heading}>Analytics Explorer</h2>
+      <PageHeader
+        title="Analytics Explorer"
+        subtitle="Query historical traffic, crossings and demographics by time range and camera."
+      />
 
       {/* Filter bar */}
       <div className="card" style={s.filterBar}>
