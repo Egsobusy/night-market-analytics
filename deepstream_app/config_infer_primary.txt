@@ -69,30 +69,33 @@ cluster-mode=4
 
 ################################################################################
 #  Per-class thresholds (finetuned classes: 0=car, 1=motorcycle, 2=person)
+#
+#  NOTE: pre-cluster-threshold here is only a LOW FLOOR (0.20). The effective
+#  per-class confidence gate is set live from the UI (Settings page) and enforced
+#  in the analytics probe (main.py), which can be hot-reloaded without a restart.
+#  Keep this floor below the smallest UI threshold so the UI stays authoritative.
 ################################################################################
 
 [class-attrs-all]
-# Default for every class: detect at 0.35 confidence.
-pre-cluster-threshold=0.35
+pre-cluster-threshold=0.20
 nms-iou-threshold=0.45
 topk=300
 
 # ── Class 0: car ──────────────────────────────────────────────────────────────
 [class-attrs-0]
-pre-cluster-threshold=0.40
+pre-cluster-threshold=0.20
 detected-min-w=24
 detected-min-h=24
 
 # ── Class 1: motorcycle ───────────────────────────────────────────────────────
 [class-attrs-1]
-pre-cluster-threshold=0.40
+pre-cluster-threshold=0.20
 detected-min-w=20
 detected-min-h=20
 
 # ── Class 2: person ───────────────────────────────────────────────────────────
-#   0.25–0.30 = high recall (dense crowd)   0.40–0.50 = high precision
 [class-attrs-2]
-pre-cluster-threshold=0.30
+pre-cluster-threshold=0.20
 detected-min-w=10
 detected-min-h=20
 detected-max-w=1800

@@ -21,4 +21,11 @@ export const deleteCamera        = (id)                      => api.delete(`/cam
 export const fetchCameraLines    = (id)                      => api.get(`/cameras/${id}/lines`);
 export const saveCameraLines     = (id, lines)               => api.put(`/cameras/${id}/lines`, lines);
 
+export const fetchSettings       = ()                        => api.get("/settings");
+export const updateSettings      = (data)                    => api.put("/settings", data);
+
+export const fetchWeatherCurrent = ()                        => api.get("/weather/current");
+export const fetchWeatherHistory = (params = {})             => api.get("/weather/history", { params });
+export const fetchHeatmap        = (params = {})             => api.get("/heatmap", { params });
+
 export default api;

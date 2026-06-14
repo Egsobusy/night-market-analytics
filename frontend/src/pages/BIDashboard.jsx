@@ -13,6 +13,9 @@ import {
   fetchDwell,
   fetchPeaks,
 } from "../api/http";
+import WeatherBadge from "../components/WeatherBadge";
+
+const WEATHERS = ["", "Clear", "Cloudy", "Rain", "Storm"];
 
 const COLORS = ["#4f8ef7", "#38a169", "#d69e2e", "#e53e3e", "#805ad5", "#dd6b20"];
 const DARK_TT = {
@@ -191,6 +194,7 @@ const cs = {
   label:     { fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginRight: 4 },
   pill:      { background: "none", border: "1px solid var(--border)", borderRadius: 5, padding: "4px 12px", color: "var(--text-sec)", fontSize: 12, cursor: "pointer" },
   pillActive:{ background: "var(--accent-soft)", border: "1px solid var(--accent)", color: "var(--text-pri)", fontWeight: 600 },
+  select:    { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 5, padding: "5px 8px", color: "var(--text-pri)", fontSize: 12 },
 };
 
 // ── Main page ─────────────────────────────────────────────────────────────────
@@ -198,6 +202,7 @@ const cs = {
 export default function BIDashboard() {
   const [cameras, setCameras]   = useState([]);
   const [selCam,  setSelCam]    = useState("");   // "" = all cameras
+  const [weather, setWeather]   = useState("");   // "" = all weather
   const [demo,    setDemo]      = useState({ gender: {}, age_groups: {} });
   const [hourly,  setHourly]    = useState([]);
   const [timeline, setTimeline] = useState([]);
@@ -209,9 +214,12 @@ export default function BIDashboard() {
     fetchCameras().then(r => setCameras(r.data)).catch(() => {});
   }, []);
 
-  const loadData = useCallback((streamId) => {
+  const loadData = useCallback((streamId, weatherType) => {
     setLoading(true);
-    const p = streamId ? { stream_id: streamId } : {};
+    const p = {
+      ...(streamId ? { stream_id: streamId } : {}),
+      ...(weatherType ? { weather: weatherType } : {}),
+    };
     Promise.all([
       fetchDemographics({ hours: 24, ...p }),
       fetchHourlyTraffic({ hours: 24, ...p }),
@@ -228,11 +236,19 @@ export default function BIDashboard() {
       .finally(() => setLoading(false));
   }, []);
 
-  useEffect(() => { loadData(selCam); }, [selCam, loadData]);
+  useEffect(() => { loadData(selCam, weather); }, [selCam, weather, loadData]);
 
   return (
     <div style={styles.page}>
-      <CameraSelector cameras={cameras} selected={selCam || "All"} onChange={setSelCam} />
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <CameraSelector cameras={cameras} selected={selCam || "All"} onChange={setSelCam} />
+        <span style={cs.label}>Weather</span>
+        <select style={cs.select} value={weather} onChange={e => setWeather(e.target.value)}>
+          {WEATHERS.map(w => <option key={w || "all"} value={w}>{w || "All"}</option>)}
+        </select>
+        <div style={{ flex: 1 }} />
+        <WeatherBadge />
+      </div>
 
       {loading && <div style={{ fontSize: 12, color: "var(--text-muted)", padding: "4px 0" }}>Loading…</div>}
 

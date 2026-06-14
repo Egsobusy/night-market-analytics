@@ -70,6 +70,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
       NM_CAPTURE_DIR: /captures
+      # Weather (Open-Meteo, no API key) — location of the market. Default: Phú Quốc.
+      NM_WEATHER_LAT: ${NM_WEATHER_LAT:-10.2270}
+      NM_WEATHER_LON: ${NM_WEATHER_LON:-103.9670}
+      NM_WEATHER_POLL_MIN: ${NM_WEATHER_POLL_MIN:-10}
     ports:
       - "8000:8000"
     volumes:

@@ -4,6 +4,7 @@ import { fetchCameras, fetchCameraLines, fetchTrafficSummary } from "../api/http
 import StreamPlayer from "../components/StreamPlayer";
 import LineOverlay from "../components/LineOverlay";
 import PageHeader from "../components/PageHeader";
+import WeatherBadge from "../components/WeatherBadge";
 
 const MAX_LOGS = 200;
 
@@ -269,7 +270,7 @@ export default function LiveDashboard({ wsMsg }) {
     <PageHeader
       title="Live Cameras"
       subtitle="Real-time monitoring with person detection and line-crossing counts. Click a camera to expand."
-      actions={<><Totals /><Clock /></>}
+      actions={<><WeatherBadge /><Totals /><Clock /></>}
     />
   );
 

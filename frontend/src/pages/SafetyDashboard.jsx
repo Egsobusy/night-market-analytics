@@ -1,19 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { fetchCameras, fetchCameraLines } from "../api/http";
-import StreamPlayer from "../components/StreamPlayer";
+import { useEffect, useRef, useState, useCallback } from "react";
+import { fetchCameras, fetchCameraLines, fetchHeatmap } from "../api/http";
 import LineOverlay from "../components/LineOverlay";
 import PageHeader from "../components/PageHeader";
-
-const GRID_ROWS = 36;
-const GRID_COLS = 64;
-const DECAY     = 0.92;   // per-render-frame decay factor
+import WeatherBadge from "../components/WeatherBadge";
 
 function lerp(t, stops) {
   t = Math.max(0, Math.min(1, t));
   for (let i = 1; i < stops.length; i++) {
     if (t <= stops[i][0]) {
-      const prev = stops[i - 1];
-      const curr = stops[i];
+      const prev = stops[i - 1], curr = stops[i];
       const f = (t - prev[0]) / (curr[0] - prev[0]);
       return [
         Math.round(prev[1][0] + f * (curr[1][0] - prev[1][0])),
@@ -34,21 +29,31 @@ const COLORMAP = [
   [1.00, [235,  60,  40]],
 ];
 
-function drawHeatmap(canvas, grid, maxVal) {
-  if (!canvas || !grid || !grid.length) return;
+const TIME_PRESETS = [
+  { value: "1",   label: "Last hour" },
+  { value: "6",   label: "Last 6h" },
+  { value: "24",  label: "Last 24h" },
+  { value: "168", label: "Last 7d" },
+  { value: "custom", label: "Custom" },
+];
+
+const WEATHERS = ["", "Clear", "Cloudy", "Rain", "Storm"];
+
+function drawHeatmap(canvas, grid, rows, cols, maxVal) {
+  if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const W = canvas.width, H = canvas.height;
-  const cellW = W / GRID_COLS, cellH = H / GRID_ROWS;
-  const norm = maxVal > 0 ? maxVal : 1;
   ctx.clearRect(0, 0, W, H);
-  for (let r = 0; r < GRID_ROWS; r++) {
-    for (let c = 0; c < GRID_COLS; c++) {
+  if (!grid || !rows || !cols) return;
+  const cellW = W / cols, cellH = H / rows;
+  const norm = maxVal > 0 ? maxVal : 1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
       const val = (grid[r]?.[c] ?? 0) / norm;
       if (val < 0.02) continue;
       const [R, G, B] = lerp(val, COLORMAP);
-      ctx.globalAlpha = Math.min(0.78, 0.12 + val * 0.66);
+      ctx.globalAlpha = Math.min(0.82, 0.14 + val * 0.66);
       ctx.fillStyle = `rgb(${R},${G},${B})`;
-      // Slight bleed so adjacent cells blend instead of showing a hard grid
       ctx.fillRect(c * cellW - 0.5, r * cellH - 0.5, cellW + 1, cellH + 1);
     }
   }
@@ -76,30 +81,31 @@ function Legend() {
   );
 }
 
-function Stat({ label, value, color }) {
+function Stat({ label, value }) {
   return (
     <div style={{ textAlign: "center" }}>
       <div style={{ fontSize: 10, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em" }}>{label}</div>
-      <div style={{ fontSize: 19, fontWeight: 700, fontFamily: "var(--font-mono)", color: color || "var(--accent)" }}>{value}</div>
+      <div style={{ fontSize: 19, fontWeight: 700, fontFamily: "var(--font-mono)", color: "var(--accent)" }}>{value}</div>
     </div>
   );
 }
 
 /**
- * Per-camera crowd-density heatmap rendered ON TOP of that camera's live
- * video. Each camera has its own grid on the edge; this page subscribes to
- * the selected camera's stream of windowed grids and applies decay.
+ * Historical crowd-density heatmap. A static, traditional heatmap aggregated
+ * from persisted per-minute grids — selectable by camera, time range and
+ * weather. Per camera (never a global grid).
  */
-export default function SafetyDashboard({ wsMsg }) {
+export default function SafetyDashboard() {
   const canvasRef = useRef(null);
-  const gridRef   = useRef(null);
-  const rafRef    = useRef(null);
-  const selRef    = useRef("");
   const [cameras, setCameras]   = useState([]);
   const [camLines, setCamLines] = useState({});
   const [selCam, setSelCam]     = useState("");
-  const [stats, setStats]       = useState({ peak: 0, total: 0 });
-  const [showVideo, setShowVideo] = useState(true);
+  const [range, setRange]       = useState("24");
+  const [start, setStart]       = useState("");
+  const [end, setEnd]           = useState("");
+  const [weather, setWeather]   = useState("");
+  const [stats, setStats]       = useState({ peak: 0, total: 0, samples: 0 });
+  const [loading, setLoading]   = useState(false);
 
   useEffect(() => {
     fetchCameras().then(r => {
@@ -113,71 +119,47 @@ export default function SafetyDashboard({ wsMsg }) {
     }).catch(() => {});
   }, []);
 
-  // Reset the grid when switching cameras
-  useEffect(() => {
-    selRef.current = selCam;
-    gridRef.current = Array.from({ length: GRID_ROWS }, () => new Float32Array(GRID_COLS));
-  }, [selCam]);
+  const load = useCallback(() => {
+    if (!selCam) return;
+    const params = { stream_id: selCam };
+    if (weather) params.weather = weather;
+    if (range === "custom") {
+      if (start) params.start = new Date(start).toISOString();
+      if (end)   params.end   = new Date(end).toISOString();
+      if (!start && !end) params.hours = 24;
+    } else {
+      params.hours = Number(range);
+    }
+    setLoading(true);
+    fetchHeatmap(params)
+      .then(r => {
+        const { rows, cols, grid, max, samples } = r.data;
+        drawHeatmap(canvasRef.current, grid, rows, cols, max);
+        let total = 0;
+        for (const row of grid) for (const v of row) total += v;
+        setStats({ peak: Math.round(max), total: Math.round(total), samples });
+      })
+      .catch(() => {
+        drawHeatmap(canvasRef.current, null, 0, 0, 0);
+        setStats({ peak: 0, total: 0, samples: 0 });
+      })
+      .finally(() => setLoading(false));
+  }, [selCam, range, start, end, weather]);
 
-  // Ingest heatmap WS messages for the selected camera only
+  // Auto-reload on camera/range/weather change (custom range waits for Apply).
   useEffect(() => {
-    if (!wsMsg || wsMsg.type !== "heatmap") return;
-    const d = wsMsg.data;
-    if (!d || d.stream_id !== selRef.current) return;
-    const incoming = d.grid;
-    if (!Array.isArray(incoming) || !Array.isArray(incoming[0])) return;
-    const grid = gridRef.current;
-    if (!grid) return;
-    for (let r = 0; r < Math.min(GRID_ROWS, incoming.length); r++)
-      for (let c = 0; c < Math.min(GRID_COLS, incoming[r].length); c++)
-        grid[r][c] = Math.max(grid[r][c], incoming[r][c] ?? 0);
-  }, [wsMsg]);
-
-  // Render loop with decay
-  useEffect(() => {
-    let frame = 0;
-    const loop = () => {
-      const grid = gridRef.current;
-      if (grid) {
-        let peak = 0, total = 0;
-        for (let r = 0; r < GRID_ROWS; r++)
-          for (let c = 0; c < GRID_COLS; c++) {
-            grid[r][c] *= DECAY;
-            if (grid[r][c] < 0.4) grid[r][c] = 0;
-            if (grid[r][c] > peak) peak = grid[r][c];
-            total += grid[r][c];
-          }
-        if (frame % 2 === 0) {
-          drawHeatmap(canvasRef.current, grid, peak);
-          setStats({ peak: Math.round(peak), total: Math.round(total) });
-        }
-      }
-      frame++;
-      rafRef.current = requestAnimationFrame(loop);
-    };
-    rafRef.current = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafRef.current);
-  }, []);
-
-  const heatmapOverlay = (
-    <>
-      <canvas
-        ref={canvasRef}
-        width={1280}
-        height={720}
-        style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 1 }}
-      />
-      <LineOverlay lines={camLines[selCam] || []} camId={`heat-${selCam}`} />
-    </>
-  );
+    if (range === "custom") return;
+    load();
+  }, [selCam, range, weather, load]);
 
   return (
     <div style={styles.page}>
       <PageHeader
         title="Crowd Density Heatmap"
-        subtitle={`Where people concentrate in each camera's view — ${GRID_ROWS}×${GRID_COLS} grid, refreshed every second, fading with time.`}
+        subtitle="Where people concentrated, aggregated over a time range — filterable by weather. Historical (not live)."
         actions={
           <div style={styles.statRow}>
+            <WeatherBadge />
             <Stat label="Peak cell" value={stats.peak} />
             <Stat label="Σ density" value={stats.total.toLocaleString()} />
             <Legend />
@@ -186,7 +168,7 @@ export default function SafetyDashboard({ wsMsg }) {
       />
 
       <div style={styles.toolbar}>
-        <span style={styles.camLabel}>Camera</span>
+        <span style={styles.lbl}>Camera</span>
         {cameras.map(c => (
           <button
             key={c.id}
@@ -196,26 +178,44 @@ export default function SafetyDashboard({ wsMsg }) {
             {c.name}
           </button>
         ))}
+
+        <span style={{ ...styles.lbl, marginLeft: 12 }}>Range</span>
+        <select style={styles.select} value={range} onChange={e => setRange(e.target.value)}>
+          {TIME_PRESETS.map(p => <option key={p.value} value={p.value}>{p.label}</option>)}
+        </select>
+
+        {range === "custom" && (
+          <>
+            <input type="datetime-local" style={styles.select} value={start} onChange={e => setStart(e.target.value)} />
+            <input type="datetime-local" style={styles.select} value={end} onChange={e => setEnd(e.target.value)} />
+            <button style={styles.pill} onClick={load}>Apply</button>
+          </>
+        )}
+
+        <span style={{ ...styles.lbl, marginLeft: 12 }}>Weather</span>
+        <select style={styles.select} value={weather} onChange={e => setWeather(e.target.value)}>
+          {WEATHERS.map(w => <option key={w || "all"} value={w}>{w || "All"}</option>)}
+        </select>
+
         <div style={{ flex: 1 }} />
-        <button style={{ ...styles.pill, ...(showVideo ? {} : styles.pillActive) }} onClick={() => setShowVideo(v => !v)}>
-          {showVideo ? "Hide video" : "Show video"}
-        </button>
+        <span style={styles.samples}>
+          {loading ? "loading…" : `${stats.samples} bucket${stats.samples === 1 ? "" : "s"}`}
+        </span>
       </div>
 
       <div style={styles.canvasWrap}>
-        {selCam && showVideo ? (
-          <StreamPlayer
-            key={selCam}
-            name={selCam}
-            style={{ width: "100%", height: "100%" }}
-            objectFit="fill"
-            overlay={heatmapOverlay}
+        <div style={{ position: "relative", width: "100%", height: "100%", background: "var(--bg-surface)" }}>
+          <canvas
+            ref={canvasRef}
+            width={1280}
+            height={720}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none", zIndex: 1 }}
           />
-        ) : (
-          <div style={{ position: "relative", width: "100%", height: "100%", background: "var(--bg-surface)" }}>
-            {heatmapOverlay}
-          </div>
-        )}
+          <LineOverlay lines={camLines[selCam] || []} camId={`heat-${selCam}`} />
+          {stats.samples === 0 && !loading && (
+            <div style={styles.empty}>No heatmap data for this camera / range / weather.</div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -223,19 +223,23 @@ export default function SafetyDashboard({ wsMsg }) {
 
 const styles = {
   page: { display: "flex", flexDirection: "column", height: "100%", padding: "16px 20px" },
-  statRow: { display: "flex", alignItems: "center", gap: 22 },
+  statRow: { display: "flex", alignItems: "center", gap: 22, flexWrap: "wrap" },
   toolbar: { display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 12, flexShrink: 0 },
-  camLabel: { fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginRight: 4 },
+  lbl: { fontSize: 11, fontWeight: 600, color: "var(--text-muted)", textTransform: "uppercase", letterSpacing: "0.07em", marginRight: 4 },
   pill: {
     background: "none", border: "1px solid var(--border)", borderRadius: 6,
     padding: "4px 12px", color: "var(--text-sec)", fontSize: 12, cursor: "pointer",
-    transition: "border-color 0.12s, color 0.12s",
   },
   pillActive: { background: "var(--accent-soft)", border: "1px solid var(--accent)", color: "var(--text-pri)", fontWeight: 600 },
+  select: { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 6, padding: "5px 8px", color: "var(--text-pri)", fontSize: 12 },
+  samples: { fontSize: 11, color: "var(--text-muted)" },
   canvasWrap: {
-    flex: 1, minHeight: 0, aspectRatio: "1920/1088", maxWidth: "100%", margin: "0 auto",
-    width: "100%",
+    flex: 1, minHeight: 0, aspectRatio: "1920/1088", maxWidth: "100%", margin: "0 auto", width: "100%",
     border: "1px solid var(--border)", borderRadius: "var(--radius)",
     overflow: "hidden", position: "relative", boxShadow: "var(--shadow-card)",
+  },
+  empty: {
+    position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center",
+    color: "var(--text-muted)", fontSize: 13, zIndex: 2, pointerEvents: "none",
   },
 };

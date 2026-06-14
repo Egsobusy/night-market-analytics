@@ -23,7 +23,9 @@ const NAV = [
     minRole: "operator",
     items: [
       { to: "/lines",   label: "Line Editor",  icon: IconLines,   minRole: "operator" },
+      { to: "/weather", label: "Weather",      icon: IconWeather, minRole: "operator" },
       { to: "/cameras", label: "Cameras",      icon: IconCamera,  minRole: "admin" },
+      { to: "/settings",label: "Settings",     icon: IconSettings,minRole: "admin" },
       { to: "/data",    label: "Data",         icon: IconData,    minRole: "admin" },
     ],
   },
@@ -198,6 +200,26 @@ function IconData() {
       <ellipse cx="8" cy="3.5" rx="6" ry="2.5" stroke="currentColor" strokeWidth="1.5" />
       <path d="M2 3.5v9c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5v-9" stroke="currentColor" strokeWidth="1.5" />
       <path d="M2 8c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function IconWeather() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <circle cx="5.5" cy="6" r="2.5" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M7 11h5.2a2.3 2.3 0 00.3-4.58A3.2 3.2 0 006.4 6.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M6 13.5l-.6 1.2M9 13.5l-.6 1.2M12 13.5l-.6 1.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+function IconSettings() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <circle cx="8" cy="8" r="2.2" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M8 1.2v1.6M8 13.2v1.6M1.2 8h1.6M13.2 8h1.6M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M12.8 3.2l-1.1 1.1M4.3 11.7l-1.1 1.1"
+            stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }

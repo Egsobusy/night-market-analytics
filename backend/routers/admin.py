@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
@@ -32,6 +32,7 @@ async def erase_data(
     start: Optional[datetime] = Query(None, description="Delete rows at/after this time"),
     end: Optional[datetime] = Query(None, description="Delete rows at/before this time"),
     stream_id: Optional[str] = Query(None, description="Restrict to one camera"),
+    weather: Optional[str] = Query(None, description="Restrict to rows recorded during this weather type"),
     db: AsyncSession = Depends(get_session),
 ):
     """Erase analytics rows matching the filters. Returns deleted counts per table."""
@@ -57,6 +58,13 @@ async def erase_data(
             stmt = stmt.where(ts_col <= end)
         if stream_id:
             stmt = stmt.where(model.stream_id == stream_id)
+        if weather:
+            tbl = model.__tablename__
+            stmt = stmt.where(text(
+                f"EXISTS (SELECT 1 FROM weather_records wr WHERE wr.weather_type = :weather "
+                f"AND {tbl}.{ts_col_name} >= wr.start_time "
+                f"AND (wr.end_time IS NULL OR {tbl}.{ts_col_name} < wr.end_time))"
+            ).bindparams(weather=weather))
         result = await db.execute(stmt)
         deleted[name] = result.rowcount or 0
 
@@ -66,4 +74,5 @@ async def erase_data(
         "start": start.isoformat() if start else None,
         "end": end.isoformat() if end else None,
         "stream_id": stream_id,
+        "weather": weather,
     }}

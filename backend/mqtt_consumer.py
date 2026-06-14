@@ -19,11 +19,15 @@ import json
 import logging
 import os
 
+import asyncio
+from datetime import datetime, timedelta, timezone
+
 import aiomqtt
 from pydantic import ValidationError
+from sqlalchemy import delete
 
 from database import async_session
-from models import CrossingSnapshot, DemographicRecord, TrackingEvent, ZoneCount
+from models import CrossingSnapshot, DemographicRecord, HeatmapSnapshot, TrackingEvent, ZoneCount
 from parsers import parse_analytics, parse_crossing
 from websocket_manager import manager as ws_manager
 
@@ -36,6 +40,59 @@ TOPIC_PREFIX = os.environ.get("NM_TOPIC_PREFIX", "night-market")
 MUXER_W = int(os.environ.get("NM_MUXER_W", "1920"))
 MUXER_H = int(os.environ.get("NM_MUXER_H", "1088"))
 RECONNECT_DELAY = 5  # seconds
+
+# ── Heatmap persistence ──────────────────────────────────────────────────────
+# The edge publishes a windowed grid per camera ~1×/s. We sum those into a
+# per-stream accumulator and a flush task writes one row per camera per minute,
+# so the heatmap page can aggregate any time range without 1-row-per-second bloat.
+HEATMAP_FLUSH_S = int(os.environ.get("NM_HEATMAP_FLUSH_S", "60"))
+HEATMAP_RETENTION_DAYS = int(os.environ.get("NM_HEATMAP_RETENTION_DAYS", "30"))
+_heatmap_accum: dict[str, dict] = {}   # stream_id → {"rows", "cols", "grid": [[float]]}
+
+
+def _accumulate_heatmap(stream_id: str, grid: list) -> None:
+    if not isinstance(grid, list) or not grid or not isinstance(grid[0], list):
+        return
+    rows, cols = len(grid), len(grid[0])
+    acc = _heatmap_accum.get(stream_id)
+    if acc is None or acc["rows"] != rows or acc["cols"] != cols:
+        acc = {"rows": rows, "cols": cols, "grid": [[0.0] * cols for _ in range(rows)]}
+        _heatmap_accum[stream_id] = acc
+    agrid = acc["grid"]
+    for r in range(rows):
+        row_in = grid[r]
+        agrid_r = agrid[r]
+        for c in range(min(cols, len(row_in))):
+            agrid_r[c] += float(row_in[c] or 0.0)
+
+
+async def heatmap_flusher() -> None:
+    """Background task: persist accumulated grids each bucket, then prune old rows."""
+    while True:
+        try:
+            await asyncio.sleep(HEATMAP_FLUSH_S)
+        except asyncio.CancelledError:
+            log.info("Heatmap flusher cancelled.")
+            return
+        # Snapshot + clear synchronously (no await) so accumulation can't race.
+        pending = _heatmap_accum.copy()
+        _heatmap_accum.clear()
+        rows_to_add = [
+            HeatmapSnapshot(stream_id=sid, rows=a["rows"], cols=a["cols"], grid=a["grid"])
+            for sid, a in pending.items()
+            if any(any(cell for cell in row) for row in a["grid"])
+        ]
+        try:
+            async with async_session() as db:
+                for row in rows_to_add:
+                    db.add(row)
+                cutoff = datetime.now(timezone.utc) - timedelta(days=HEATMAP_RETENTION_DAYS)
+                await db.execute(delete(HeatmapSnapshot).where(HeatmapSnapshot.bucket_start < cutoff))
+                await db.commit()
+            if rows_to_add:
+                log.debug("heatmap flushed %d camera grid(s)", len(rows_to_add))
+        except Exception as exc:  # noqa: BLE001
+            log.error("heatmap flush failed: %s", exc)
 
 
 async def _persist(*rows) -> None:
@@ -120,9 +177,9 @@ async def _dispatch(topic: str, payload: dict) -> None:
                  zone.obj_class or "?", zone.stream_id, " [snap]" if snapshot else "")
 
     elif topic == f"{TOPIC_PREFIX}/heatmap":
-        # Per-camera grids: the frontend filters by stream_id and overlays the
-        # density on that camera's live video.
-        await ws_manager.broadcast("heatmap", {
-            "stream_id": payload.get("stream_id", "unknown"),
-            "grid": payload.get("grid", []),
-        })
+        # Per-camera grids: accumulate for the persisted historical heatmap
+        # (flushed per minute), and keep the live WS broadcast for any consumers.
+        stream_id = payload.get("stream_id", "unknown")
+        grid = payload.get("grid", [])
+        _accumulate_heatmap(stream_id, grid)
+        await ws_manager.broadcast("heatmap", {"stream_id": stream_id, "grid": grid})

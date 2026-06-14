@@ -43,6 +43,19 @@ rebuild with a larger `--maxShapes`.
 RGBA converter is only built when ≥1 camera has capture on at startup; adding
 the converter for a camera that started with capture off needs a restart.
 
+**Model + per-class thresholds (Settings page)**: model (`yolo26`/`rtdetr`) and a
+per-class confidence threshold (person/car/motorcycle) are stored in the
+`pipeline_settings` singleton table (`GET`/`PUT /api/settings`) and edited on the
+admin-only **Settings** page. The edge poller fetches them alongside lines/capture
+every 5 s. **Thresholds are enforced live in the analytics probe** — objects below
+their class threshold are removed from the frame meta (`nvds_remove_obj_meta_from_frame`)
+so box, count and heatmap agree; a negative confidence (shadow-tracked) is kept. The
+nvinfer `pre-cluster-threshold` is now just a low floor (0.20) in `config_infer_*.txt`;
+keep it below the smallest UI threshold. **A model change can't hot-swap a live
+TensorRT engine** — the poller calls `loop.quit()` (never `sys.exit` in a GLib
+callback) and `run_edge.sh` now loops (was `exec`) so `main.py --from-backend` relaunches
+and re-reads the model from the backend. `NM_MODEL` is only the boot fallback.
+
 **Demo Test board**: the camera detail view has a ▶ Test button that opens a
 zeroed live board (IN/OUT/Net + split event log) counting only crossings after
 it starts — purely frontend, for demoing counting correctness without the
@@ -51,6 +64,19 @@ persisted 24 h totals.
 **Heatmaps are per camera** (`night-market/heatmap` carries `stream_id`; one
 `HeatmapAccumulator` per source). A single global grid mixing all cameras'
 scenes is meaningless noise — do not regress this.
+
+**Historical heatmap + weather**: the Heatmap page is now a **static, traditional
+heatmap** (no video, not realtime) aggregated over a chosen time range and
+filterable by weather. The backend `mqtt_consumer` accumulates the per-camera
+`night-market/heatmap` grids and a `heatmap_flusher` task persists one summed row
+per camera per minute into `heatmap_snapshots` (30-day retention); `GET
+/api/heatmap?stream_id=&start=&end=&weather=` sums them. **Weather** is auto-logged
+from **Open-Meteo** (no API key; `NM_WEATHER_LAT/LON`, default Phú Quốc) by a backend
+poller into `weather_records` as time intervals (`end_time IS NULL` = current);
+`GET /api/weather/current|history`. Any timestamped endpoint takes an optional
+`weather` param via `analytics._weather_clause` (EXISTS-join on the intervals) —
+wired into BI + Data + heatmap. Model + per-class thresholds are on the **Settings**
+page; thresholds are now **typed numeric inputs** (0.20–0.95), not sliders.
 
 **Proof snapshots** (the "Proof" tab): on each counted crossing the probe reads
 the RGBA frame via `pyds.get_nvds_buf_surface` (needs the `capture-conv`
@@ -156,6 +182,6 @@ After `git clone`, three things are missing from the repo and must be built/copi
   the same `(-dy, dx)` formula — keep all three in sync.
 - Crossings count only when the movement segment intersects the **drawn segment**
   (`VirtualLine.crossing_param`), never the infinite line.
-- Heatmap grid is **windowed**: probe calls `heatmap.reset()` after each publish (frontend does max+decay; a cumulative grid saturates).
+- Heatmap grid is **windowed on the edge**: the probe calls `heatmap.reset()` after each publish so each MQTT message is a ~1 s delta. The backend sums those deltas per minute into `heatmap_snapshots`; the Heatmap page aggregates a chosen range from there (no longer the old realtime max+decay canvas).
 - Crossing state is evicted only after `TrackRegistry` grace frames (survives brief occlusions); `LineCrossingTracker.prune()` caps memory.
 - Edge `AppConfig` and backend consumer share `NM_MUXER_W/H` for the coordinate space — no hardcoded resolution literals.

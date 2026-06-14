@@ -20,5 +20,15 @@ do
     sleep 3
 done
 
-echo "[run_edge] backend up — starting pipeline (model=$MODEL tracker=$TRACKER)"
-exec python3 /app/main.py --from-backend --model "$MODEL" --tracker "$TRACKER"
+echo "[run_edge] backend up — starting pipeline (fallback model=$MODEL tracker=$TRACKER)"
+
+# Loop so the pipeline relaunches on a clean exit. In --from-backend mode main.py
+# re-reads the model from the backend each launch, so a model change (which can't
+# hot-swap a live TensorRT engine) quits the loop and is picked up on relaunch.
+# NM_MODEL is only the fallback when the settings fetch fails. The docker
+# restart policy remains the outer fallback if this script itself dies.
+while true; do
+    python3 /app/main.py --from-backend --model "$MODEL" --tracker "$TRACKER"
+    echo "[run_edge] pipeline exited (code=$?) — relaunching in 2s (model re-read from backend)"
+    sleep 2
+done

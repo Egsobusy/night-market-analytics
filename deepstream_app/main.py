@@ -221,14 +221,21 @@ def make_analytics_probe(
     stream_names: List[str] | None = None,
     capture_store: "CaptureStore | None" = None,
     capture_streams: "set | None" = None,
+    thresholds: "dict | None" = None,
 ):
     """Factory → BUFFER pad-probe callback attached to the batched buffer.
 
     ``heatmaps`` is one accumulator per source — a single global grid would
     overlay the densities of unrelated scenes into meaningless noise.
+
+    ``thresholds`` is a mutable {class_name: min_confidence} dict (e.g.
+    {"person": 0.45}). Objects below their class threshold are removed from the
+    frame meta so the drawn OSD box, counting and heatmap all agree. The dict is
+    mutated in place by the hot-reload poller, so threshold changes apply live.
     """
 
     _names: List[str] = list(stream_names or [])
+    _thresholds = thresholds if thresholds is not None else {}
 
     def _name(src_id: int) -> str:
         return _names[src_id] if src_id < len(_names) else f"src_{src_id}"
@@ -303,6 +310,20 @@ def make_analytics_probe(
                 except StopIteration:
                     break
 
+                # Advance the cursor first so we can safely remove this node.
+                l_next = l_obj.next
+
+                obj_class = CLASS_NAMES.get(obj.class_id, f"class{obj.class_id}")
+                # Live per-class confidence gate (hot-reloaded). Drop the object
+                # from the frame entirely so the OSD box, counting and heatmap
+                # agree. A negative confidence marks a shadow-tracked object (no
+                # detection this frame) — keep it so tracks survive occlusions.
+                thr = _thresholds.get(obj_class, 0.0)
+                if thr > 0.0 and 0.0 <= obj.confidence < thr:
+                    pyds.nvds_remove_obj_meta_from_frame(frame_meta, obj)
+                    l_obj = l_next
+                    continue
+
                 n_objects += 1
                 rect = obj.rect_params
                 cx = rect.left + rect.width * 0.5
@@ -310,7 +331,6 @@ def make_analytics_probe(
                 norm_x = min(1.0, max(0.0, cx / frame_w))
                 norm_y = min(1.0, max(0.0, cy / frame_h))
                 track_id = obj.object_id
-                obj_class = CLASS_NAMES.get(obj.class_id, f"class{obj.class_id}")
                 class_hist[obj_class] = class_hist.get(obj_class, 0) + 1
 
                 heatmap.update(norm_x, norm_y)
@@ -342,10 +362,7 @@ def make_analytics_probe(
                         },
                     })
 
-                try:
-                    l_obj = l_obj.next
-                except StopIteration:
-                    break
+                l_obj = l_next
 
             # NOTE: counting lines + IN/OUT tallies are drawn by the frontend as
             # a crisp SVG overlay (components/LineOverlay.jsx). We deliberately do
@@ -777,6 +794,26 @@ def _build_lines_by_source(cameras_data: list, stream_names: List[str]) -> Dict[
     return result
 
 
+# Default per-class thresholds used when the backend is unreachable at startup.
+_DEFAULT_THRESHOLDS = {"person": 0.45, "car": 0.40, "motorcycle": 0.40}
+
+
+def _fetch_settings_from_backend(backend_url: str) -> dict:
+    """Fetch the pipeline settings (model + per-class thresholds). Raises on failure."""
+    url = f"{backend_url.rstrip('/')}/api/settings"
+    with urllib.request.urlopen(url, timeout=10) as resp:
+        return json.loads(resp.read())
+
+
+def _thresholds_from_settings(settings: dict) -> Dict[str, float]:
+    """Map the settings payload → {class_name: min_confidence}."""
+    return {
+        "person": float(settings.get("thr_person", _DEFAULT_THRESHOLDS["person"])),
+        "car": float(settings.get("thr_car", _DEFAULT_THRESHOLDS["car"])),
+        "motorcycle": float(settings.get("thr_motorcycle", _DEFAULT_THRESHOLDS["motorcycle"])),
+    }
+
+
 def _fetch_cameras_from_backend(backend_url: str) -> list:
     """Fetch enabled cameras from backend /api/cameras/active.
 
@@ -799,6 +836,10 @@ def main() -> None:
     log.info("GStreamer initialised (%s)", Gst.version_string())
 
     # ── Resolve sources: --from-backend or explicit --source args ─────────
+    # thresholds: per-class confidence gate enforced live in the probe. Empty in
+    # --source/CLI mode (rely on the nvinfer config); populated from the backend
+    # Settings page in --from-backend mode and hot-reloaded by the poller.
+    thresholds: Dict[str, float] = {}
     if args.from_backend:
         try:
             cameras_data = _fetch_cameras_from_backend(cfg.backend_url)
@@ -811,6 +852,19 @@ def main() -> None:
             sys.exit(1)
         args.source = [c["uri"] for c in cameras_data]
         args.stream_name = [c["name"] for c in cameras_data]
+
+        # Pipeline settings (model + thresholds). Non-fatal: fall back to the
+        # --model arg and default thresholds if the backend has none yet.
+        try:
+            settings = _fetch_settings_from_backend(cfg.backend_url)
+            if settings.get("model") in PGIE_CONFIGS:
+                args.model = settings["model"]
+            thresholds = _thresholds_from_settings(settings)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Settings fetch failed (%s) — using model=%s, default thresholds",
+                        exc, args.model)
+            thresholds = dict(_DEFAULT_THRESHOLDS)
+        log.info("Settings: model=%s thresholds=%s", args.model, thresholds)
     elif not args.source:
         log.error("Either --from-backend or at least one --source is required")
         sys.exit(1)
@@ -853,7 +907,7 @@ def main() -> None:
 
     probe_fn = make_analytics_probe(
         cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names,
-        capture_store, capture_streams,
+        capture_store, capture_streams, thresholds,
     )
 
     try:
@@ -913,6 +967,22 @@ def main() -> None:
                     capture_streams.clear()
                     capture_streams.update(new_cap)
                     log.info("Capture cameras hot-reloaded: %s", sorted(capture_streams))
+
+                # Settings: thresholds hot-reload in place; a model change can't
+                # hot-swap a live TensorRT engine, so quit the loop cleanly and
+                # let run_edge.sh relaunch with the new model (re-read at startup).
+                settings = _fetch_settings_from_backend(cfg.backend_url)
+                new_thr = _thresholds_from_settings(settings)
+                if new_thr != thresholds:
+                    thresholds.clear()
+                    thresholds.update(new_thr)
+                    log.info("Thresholds hot-reloaded: %s", thresholds)
+                new_model = settings.get("model")
+                if new_model in PGIE_CONFIGS and new_model != args.model:
+                    log.info("Model change %s → %s — reloading pipeline (TRT engine swap)",
+                             args.model, new_model)
+                    loop.quit()
+                    return False  # stop this timer; process exits → run_edge relaunch
             except Exception as exc:
                 log.warning("Lines poll failed: %s", exc)
             return True  # keep GLib timer running

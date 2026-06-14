@@ -50,21 +50,26 @@ cluster-mode=4
 
 ################################################################################
 #  Per-class thresholds (0=car, 1=motorcycle, 2=person)
+#
+#  pre-cluster-threshold is only a LOW FLOOR (0.20); the effective per-class gate
+#  is set live from the UI (Settings page) and enforced in the analytics probe
+#  (main.py), hot-reloaded without a restart. Keep this floor below the smallest
+#  UI threshold so the UI stays authoritative.
 ################################################################################
 
 [class-attrs-all]
-pre-cluster-threshold=0.40
+pre-cluster-threshold=0.20
 nms-iou-threshold=0.45
 topk=300
 
 [class-attrs-0]
-pre-cluster-threshold=0.45
+pre-cluster-threshold=0.20
 
 [class-attrs-1]
-pre-cluster-threshold=0.45
+pre-cluster-threshold=0.20
 
 [class-attrs-2]
-pre-cluster-threshold=0.40
+pre-cluster-threshold=0.20
 nms-iou-threshold=0.45
 topk=200
 detected-min-w=10

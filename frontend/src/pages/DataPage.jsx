@@ -18,6 +18,7 @@ export default function DataPage() {
   const [start, setStart]     = useState("");
   const [end, setEnd]         = useState("");
   const [streamId, setStreamId] = useState("");
+  const [weather, setWeather] = useState("");
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy]       = useState(false);
   const [result, setResult]   = useState(null);
@@ -25,9 +26,11 @@ export default function DataPage() {
 
   const refresh = () => {
     fetchCameras().then(r => setCameras(r.data)).catch(() => {});
-    fetchTrafficSummary({ hours: 24 * 365 }).then(r => setSummary(r.data)).catch(() => {});
+    const p = { hours: 24 * 365 };
+    if (weather) p.weather = weather;
+    fetchTrafficSummary(p).then(r => setSummary(r.data)).catch(() => {});
   };
-  useEffect(refresh, []);
+  useEffect(refresh, [weather]);
 
   const buildParams = () => {
     const p = { target };
@@ -37,6 +40,7 @@ export default function DataPage() {
       if (end)   p.end   = new Date(end).toISOString();
     }
     if (streamId) p.stream_id = streamId;
+    if (weather)  p.weather   = weather;
     return p;
   };
 
@@ -105,6 +109,14 @@ export default function DataPage() {
             <select style={s.select} value={streamId} onChange={e => setStreamId(e.target.value)}>
               <option value="">All cameras</option>
               {cameras.map(c => <option key={c.id} value={c.name}>{c.name}</option>)}
+            </select>
+          </label>
+
+          <label style={s.label}>
+            Weather
+            <select style={s.select} value={weather} onChange={e => setWeather(e.target.value)}>
+              <option value="">All weather</option>
+              {["Clear", "Cloudy", "Rain", "Storm"].map(w => <option key={w} value={w}>{w}</option>)}
             </select>
           </label>
 

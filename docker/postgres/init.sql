@@ -96,6 +96,55 @@ CREATE TABLE IF NOT EXISTS crossing_snapshots (
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────
+-- Pipeline settings — singleton row (id=1) the edge polls for model + thresholds
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS pipeline_settings (
+    id               INTEGER      PRIMARY KEY DEFAULT 1,
+    -- 'yolo26' | 'rtdetr'
+    model            VARCHAR(16)  NOT NULL DEFAULT 'yolo26',
+    -- per-class confidence gate enforced live in the analytics probe [0..1]
+    thr_person       DOUBLE PRECISION NOT NULL DEFAULT 0.45,
+    thr_car          DOUBLE PRECISION NOT NULL DEFAULT 0.40,
+    thr_motorcycle   DOUBLE PRECISION NOT NULL DEFAULT 0.40,
+    updated_at       TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    CONSTRAINT pipeline_settings_singleton CHECK (id = 1)
+);
+
+INSERT INTO pipeline_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- Weather log — one row per interval a weather type held. end_time IS NULL marks
+-- the current (open) interval. Auto-recorded from Open-Meteo by the backend.
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS weather_records (
+    id            BIGSERIAL    PRIMARY KEY,
+    -- 'Clear' | 'Cloudy' | 'Rain' | 'Storm'
+    weather_type  VARCHAR(16)  NOT NULL,
+    start_time    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    end_time      TIMESTAMPTZ,                       -- NULL = ongoing
+    temperature_c DOUBLE PRECISION,
+    weather_code  INTEGER,                           -- raw WMO code
+    source        VARCHAR(8)   NOT NULL DEFAULT 'api',
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_weather_start ON weather_records (start_time DESC);
+CREATE INDEX IF NOT EXISTS idx_weather_open  ON weather_records (end_time) WHERE end_time IS NULL;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- Heatmap history — one row per camera per ~minute bucket of summed density,
+-- so the heatmap page can aggregate over an arbitrary time range / weather.
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS heatmap_snapshots (
+    id           BIGSERIAL    PRIMARY KEY,
+    stream_id    VARCHAR(64)  NOT NULL,
+    bucket_start TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    rows         INTEGER      NOT NULL,
+    cols         INTEGER      NOT NULL,
+    grid         JSONB        NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_heatmap_stream_time ON heatmap_snapshots (stream_id, bucket_start DESC);
+
+-- ─────────────────────────────────────────────────────────────────────────────
 -- Indexes for the time-series and per-track query patterns
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE INDEX IF NOT EXISTS idx_tracking_time    ON tracking_events      (event_time  DESC);
