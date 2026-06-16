@@ -39,20 +39,22 @@ const TIME_PRESETS = [
 
 const WEATHERS = ["", "Clear", "Cloudy", "Rain", "Storm"];
 
-// Robust normalisation ceiling: the 99th-percentile non-zero cell, so a single
-// very hot cell doesn't crush the whole field into "blue → invisible".
+// Normalisation ceiling: the 90th-percentile non-zero cell. Crowd density is
+// very peaked (a few hot cells dwarf the rest); keying off ~p90 instead of the
+// max lets the mid/low field reach warm, visible colours instead of dim blue.
+const NORM_PCT = 0.90;
 function normCeiling(grid) {
   const vals = [];
   for (const row of grid) for (const v of row) if (v > 0) vals.push(v);
   if (!vals.length) return 0;
   vals.sort((a, b) => a - b);
-  return vals[Math.min(vals.length - 1, Math.floor(vals.length * 0.99))] || vals[vals.length - 1];
+  return vals[Math.min(vals.length - 1, Math.floor(vals.length * NORM_PCT))] || vals[vals.length - 1];
 }
 
 // Draw a smooth heat field: paint the coarse grid into an offscreen
 // cell-resolution canvas, then upscale with bilinear smoothing so densities
 // read as soft blobs. Gamma < 1 lifts mid/low density so it's actually visible.
-const GAMMA = 0.45;
+const GAMMA = 0.5;
 
 function drawHeatmap(canvas, grid, rows, cols) {
   if (!canvas) return;
@@ -76,7 +78,7 @@ function drawHeatmap(canvas, grid, rows, cols) {
       const intensity = Math.pow(t, GAMMA);          // lift lows
       const [R, G, B] = lerp(intensity, COLORMAP);
       img.data[i] = R; img.data[i + 1] = G; img.data[i + 2] = B;
-      img.data[i + 3] = Math.round(Math.min(0.9, 0.25 + 0.65 * intensity) * 255);
+      img.data[i + 3] = Math.round(Math.min(0.95, 0.4 + 0.55 * intensity) * 255);
     }
   }
   octx.putImageData(img, 0, 0);
