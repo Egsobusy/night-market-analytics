@@ -16,6 +16,7 @@ const NAV = [
     items: [
       { to: "/analytics", label: "Explorer",     icon: IconExplorer, minRole: "user" },
       { to: "/bi",        label: "BI Dashboard", icon: IconBI,       minRole: "operator" },
+      { to: "/reports",   label: "Reports",      icon: IconReports,  minRole: "operator" },
     ],
   },
   {
@@ -200,6 +201,17 @@ function IconData() {
       <ellipse cx="8" cy="3.5" rx="6" ry="2.5" stroke="currentColor" strokeWidth="1.5" />
       <path d="M2 3.5v9c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5v-9" stroke="currentColor" strokeWidth="1.5" />
       <path d="M2 8c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function IconReports() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <rect x="2.5" y="1.5" width="11" height="13" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+      <line x1="5" y1="5" x2="11" y2="5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <line x1="5" y1="8" x2="11" y2="8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <line x1="5" y1="11" x2="9" y2="11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }

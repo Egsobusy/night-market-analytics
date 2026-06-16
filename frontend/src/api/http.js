@@ -27,5 +27,6 @@ export const updateSettings      = (data)                    => api.put("/settin
 export const fetchWeatherCurrent = ()                        => api.get("/weather/current");
 export const fetchWeatherHistory = (params = {})             => api.get("/weather/history", { params });
 export const fetchHeatmap        = (params = {})             => api.get("/heatmap", { params });
+export const fetchReportSummary  = (params = {})             => api.get("/reports/summary", { params });
 
 export default api;

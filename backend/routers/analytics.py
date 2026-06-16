@@ -305,6 +305,51 @@ async def peak_hours(
     ]
 
 
+# ── Reports (IN/OUT summary bucketed by day/week/month/year) ──────────────────
+
+@router.get("/reports/summary")
+async def reports_summary(
+    granularity: str = "day",
+    hours: int = 24 * 30,
+    start: Optional[datetime] = None,
+    end: Optional[datetime] = None,
+    stream_id: Optional[str] = None,
+    weather: Optional[str] = None,
+    db: AsyncSession = Depends(get_session),
+):
+    """Per-period IN/OUT totals with per-class breakdown, for the Reports table.
+    ``granularity`` is one of day | week | month | year."""
+    gran = granularity if granularity in ("day", "week", "month", "year") else "day"
+    t_start, t_end = _window(hours, start, end)
+    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
+    weather_filter = _weather_clause(weather, "recorded_at")
+    result = await db.execute(
+        text(f"""
+            SELECT date_trunc(:gran, recorded_at)                  AS period,
+                   COALESCE(obj_class, 'person')                   AS cls,
+                   COALESCE(SUM(count) FILTER (WHERE direction = 'in'),  0) AS in_c,
+                   COALESCE(SUM(count) FILTER (WHERE direction = 'out'), 0) AS out_c
+            FROM zone_counts
+            WHERE recorded_at >= :start AND recorded_at <= :end
+            {stream_filter}
+            {weather_filter}
+            GROUP BY period, COALESCE(obj_class, 'person')
+            ORDER BY period
+        """),
+        {"gran": gran, "start": t_start, "end": t_end, "stream_id": stream_id, "weather": weather},
+    )
+    periods: dict = {}
+    for r in result.fetchall():
+        p = periods.setdefault(r.period, {"period": r.period, "in": 0, "out": 0, "by_class": {}})
+        p["in"] += r.in_c
+        p["out"] += r.out_c
+        p["by_class"][r.cls] = {"in": r.in_c, "out": r.out_c}
+    rows = sorted(periods.values(), key=lambda x: x["period"])
+    for p in rows:
+        p["net"] = p["in"] - p["out"]
+    return {"granularity": gran, "rows": rows}
+
+
 # ── Heatmap (aggregated history, per camera, optional weather filter) ─────────
 
 @router.get("/heatmap", response_model=HeatmapOut)
