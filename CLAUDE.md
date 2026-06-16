@@ -87,6 +87,11 @@ IN(green)/OUT(red) + class, and writes a JPEG to the shared `./captures` volume
 `crossing_snapshots` table; backend serves `/captures` static; gallery polls
 `/api/snapshots` and live-prepends from the WS. Capture self-disables (never
 crashes the pipeline) if the surface is unmappable. Toggle with `NM_CAPTURE=0`.
+The edge ring-buffer only deletes JPEG *files*, so the backend mirrors it by
+capping `crossing_snapshots` rows per camera (`_prune_snapshots`,
+`NM_SNAPSHOT_MAX_PER_CAM`, default 200) on each insert — otherwise the table
+accumulates rows pointing at already-deleted files. Disk usage is bounded:
+~200 JPEGs/cam × ~17 KB ≈ 16 MB total for 4 cameras.
 
 Dev mode: run backend on host (`uvicorn main:app` in `backend/`, needs
 `POSTGRES_HOST=localhost MQTT_BROKER_HOST=localhost`) + `npm run dev` in

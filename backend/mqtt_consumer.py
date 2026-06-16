@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 import aiomqtt
 from pydantic import ValidationError
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 
 from database import async_session
 from models import CrossingSnapshot, DemographicRecord, HeatmapSnapshot, TrackingEvent, ZoneCount
@@ -40,6 +40,29 @@ TOPIC_PREFIX = os.environ.get("NM_TOPIC_PREFIX", "night-market")
 MUXER_W = int(os.environ.get("NM_MUXER_W", "1920"))
 MUXER_H = int(os.environ.get("NM_MUXER_H", "1088"))
 RECONNECT_DELAY = 5  # seconds
+
+# Cap crossing_snapshots rows per camera to match the edge JPEG ring-buffer
+# (NM_CAPTURE_MAX_PER_CAM, default 200). The edge deletes old image files, so
+# without this the DB would keep rows pointing at files that no longer exist.
+SNAPSHOT_MAX_PER_CAM = int(os.environ.get("NM_SNAPSHOT_MAX_PER_CAM", "200"))
+
+
+async def _prune_snapshots(stream_id: str) -> None:
+    """Keep only the newest SNAPSHOT_MAX_PER_CAM snapshot rows for one camera."""
+    async with async_session() as db:
+        await db.execute(
+            text("""
+                DELETE FROM crossing_snapshots
+                WHERE stream_id = :sid AND id NOT IN (
+                    SELECT id FROM crossing_snapshots
+                    WHERE stream_id = :sid
+                    ORDER BY event_time DESC, id DESC
+                    LIMIT :keep
+                )
+            """),
+            {"sid": stream_id, "keep": SNAPSHOT_MAX_PER_CAM},
+        )
+        await db.commit()
 
 # ── Heatmap persistence ──────────────────────────────────────────────────────
 # The edge publishes a windowed grid per camera ~1×/s. We sum those into a
@@ -164,6 +187,8 @@ async def _dispatch(topic: str, payload: dict) -> None:
                 track_id=payload.get("track_id"), image_path=snapshot,
             ))
         await _persist(*rows)
+        if snapshot:
+            await _prune_snapshots(zone.stream_id)
         await ws_manager.broadcast("crossing", {
             "line_id": zone.zone_id,
             "direction": zone.direction,
