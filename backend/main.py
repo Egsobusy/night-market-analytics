@@ -19,6 +19,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
+from demographics import worker as demographics_worker
+from migrations import run_migrations
 from mqtt_consumer import consume, heatmap_flusher
 from routers import admin, analytics, cameras, settings, snapshots, weather, websocket
 from weather import poll as weather_poll
@@ -35,12 +37,17 @@ log = logging.getLogger("main")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    try:
+        await run_migrations()
+    except Exception as exc:  # noqa: BLE001 — never block startup on a migration hiccup
+        log.warning("Schema migrations failed: %s", exc)
     tasks = [
         asyncio.create_task(consume()),
         asyncio.create_task(heatmap_flusher()),
         asyncio.create_task(weather_poll()),
+        asyncio.create_task(demographics_worker()),
     ]
-    log.info("Background tasks started: MQTT consumer, heatmap flusher, weather poller")
+    log.info("Background tasks started: MQTT consumer, heatmap flusher, weather poller, demographics worker")
     yield
     for t in tasks:
         t.cancel()

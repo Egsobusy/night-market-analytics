@@ -22,7 +22,9 @@ CREATE TABLE IF NOT EXISTS tracking_events (
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────
--- Secondary GIE (Age/Gender) output, one row per detected person crop
+-- Demographics — one row per person (track), produced by the backend worker
+-- (InsightFace SCRFD + genderage, HSEmotion) from the clean face crop the edge
+-- saves on each counted crossing.
 -- ─────────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS demographic_records (
     id          BIGSERIAL    PRIMARY KEY,
@@ -33,7 +35,11 @@ CREATE TABLE IF NOT EXISTS demographic_records (
     age_group   VARCHAR(32),
     -- 'male' | 'female'
     gender      VARCHAR(16),
-    confidence  FLOAT
+    -- 'happy' | 'neutral' | 'sad' | 'surprise' | 'anger' | 'fear' | 'disgust' | 'contempt'
+    emotion     VARCHAR(16),
+    confidence  FLOAT,
+    -- face crop path relative to /captures (e.g. cam0/faces/...jpg)
+    image_path  TEXT
 );
 
 -- ─────────────────────────────────────────────────────────────────────────────

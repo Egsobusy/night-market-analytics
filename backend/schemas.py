@@ -22,7 +22,9 @@ class DemographicCreate(BaseModel):
     track_id:   int
     age_group:  Optional[str]   = None
     gender:     Optional[str]   = None
+    emotion:    Optional[str]   = None
     confidence: Optional[float] = None
+    image_path: Optional[str]   = None
 
 
 class ZoneCountCreate(BaseModel):
@@ -46,6 +48,21 @@ class HourlyTraffic(BaseModel):
 class DemographicSummary(BaseModel):
     gender:     dict[str, int]
     age_groups: dict[str, int]
+    emotions:   dict[str, int] = {}
+    total:      int = 0
+
+
+class DemographicSample(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id:         int
+    event_time: datetime
+    stream_id:  str
+    track_id:   int
+    age_group:  Optional[str]
+    gender:     Optional[str]
+    emotion:    Optional[str]
+    image_path: Optional[str]
 
 
 class ZoneSummary(BaseModel):

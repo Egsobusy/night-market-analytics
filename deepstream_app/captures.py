@@ -74,6 +74,33 @@ def annotate_crossing(
     return crop
 
 
+def crop_person(
+    frame_bgr,
+    bbox_xywh: Tuple[float, float, float, float],
+    pad_frac: float = 0.15,
+):
+    """Return a clean (un-annotated) crop around the object bbox for demographics.
+
+    Unlike ``annotate_crossing`` this draws nothing on the crop — the downstream
+    face detector needs pixels free of overlaid lines/boxes. A small padding is
+    added so the head (and hence the face) is not clipped at the bbox edge.
+    Coordinates are in pixels of ``frame_bgr`` (the muxer-resolution frame).
+    """
+    import numpy as np  # lazy — only the edge container has numpy
+
+    h, w = frame_bgr.shape[:2]
+    left, top, bw, bh = bbox_xywh
+    pad_x = bw * pad_frac
+    pad_y = bh * pad_frac
+    x0 = int(max(0, left - pad_x))
+    y0 = int(max(0, top - pad_y))
+    x1 = int(min(w, left + bw + pad_x))
+    y1 = int(min(h, top + bh + pad_y))
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return np.ascontiguousarray(frame_bgr[y0:y1, x0:x1])
+
+
 class CaptureStore:
     """Bounded, throttled JPEG writer — one ring buffer per camera."""
 

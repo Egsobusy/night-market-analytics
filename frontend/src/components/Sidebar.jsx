@@ -15,7 +15,11 @@ const NAV = [
     group: "Analytics",
     items: [
       { to: "/analytics", label: "Explorer",     icon: IconExplorer, minRole: "user" },
+      { to: "/compare",   label: "Comparison",   icon: IconCompare,  minRole: "user" },
+      { to: "/forecast",  label: "Forecast",     icon: IconForecast, minRole: "user" },
+      { to: "/demographics", label: "Demographics", icon: IconDemographics, minRole: "user" },
       { to: "/bi",        label: "BI Dashboard", icon: IconBI,       minRole: "operator" },
+      { to: "/reports",   label: "Reports",      icon: IconReports,  minRole: "operator" },
     ],
   },
   {
@@ -155,6 +159,35 @@ function IconExplorer() {
   );
 }
 
+function IconCompare() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="6" width="3.5" height="8" stroke="currentColor" strokeWidth="1.5" />
+      <rect x="10.5" y="2" width="3.5" height="12" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function IconForecast() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <polyline points="1,11 5,7 8,9 15,3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="0 0" />
+      <polyline points="11,3 15,3 15,7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function IconDemographics() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <circle cx="5.5" cy="5" r="2.3" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="11" cy="6" r="1.8" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M1.5 14c0-2.2 1.8-3.8 4-3.8s4 1.6 4 3.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M10 10.6c1.9-.1 4 1.2 4 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  );
+}
+
 function IconBI() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -200,6 +233,17 @@ function IconData() {
       <ellipse cx="8" cy="3.5" rx="6" ry="2.5" stroke="currentColor" strokeWidth="1.5" />
       <path d="M2 3.5v9c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5v-9" stroke="currentColor" strokeWidth="1.5" />
       <path d="M2 8c0 1.38 2.69 2.5 6 2.5s6-1.12 6-2.5" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function IconReports() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <rect x="2.5" y="1.5" width="11" height="13" rx="1.5" stroke="currentColor" strokeWidth="1.5" />
+      <line x1="5" y1="5" x2="11" y2="5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <line x1="5" y1="8" x2="11" y2="8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <line x1="5" y1="11" x2="9" y2="11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }

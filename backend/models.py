@@ -31,7 +31,11 @@ class DemographicRecord(Base):
     track_id:   Mapped[int]      = mapped_column(BigInteger, nullable=False)
     age_group:  Mapped[str | None] = mapped_column(String(32))   # child|young-adult|adult|senior
     gender:     Mapped[str | None] = mapped_column(String(16))   # male|female
+    emotion:    Mapped[str | None] = mapped_column(String(16))   # happy|neutral|sad|...
     confidence: Mapped[float | None] = mapped_column(Float)
+    image_path: Mapped[str | None] = mapped_column(Text)         # face crop, relative to /captures
+    # True only for rows from the demo backfill script; real worker output is False.
+    synthetic: Mapped[bool]      = mapped_column(Boolean, default=False, server_default="false")
 
 
 class ZoneCount(Base):
@@ -44,6 +48,10 @@ class ZoneCount(Base):
     count:       Mapped[int]      = mapped_column(Integer, default=0)
     direction:   Mapped[str | None] = mapped_column(String(8))   # in|out
     obj_class:   Mapped[str | None] = mapped_column(String(16))  # person|car|motorcycle
+    # True only for rows inserted by the demo backfill script (scripts/backfill_demo_data.sql).
+    # Genuine pipeline crossings are always False. Lets the synthetic demo data be
+    # removed wholesale without touching real measurements.
+    synthetic:   Mapped[bool]      = mapped_column(Boolean, default=False, server_default="false")
 
 
 class CrossingSnapshot(Base):

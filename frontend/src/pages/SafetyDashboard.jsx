@@ -39,25 +39,52 @@ const TIME_PRESETS = [
 
 const WEATHERS = ["", "Clear", "Cloudy", "Rain", "Storm"];
 
-function drawHeatmap(canvas, grid, rows, cols, maxVal) {
+// Normalisation ceiling: the 90th-percentile non-zero cell. Crowd density is
+// very peaked (a few hot cells dwarf the rest); keying off ~p90 instead of the
+// max lets the mid/low field reach warm, visible colours instead of dim blue.
+const NORM_PCT = 0.90;
+function normCeiling(grid) {
+  const vals = [];
+  for (const row of grid) for (const v of row) if (v > 0) vals.push(v);
+  if (!vals.length) return 0;
+  vals.sort((a, b) => a - b);
+  return vals[Math.min(vals.length - 1, Math.floor(vals.length * NORM_PCT))] || vals[vals.length - 1];
+}
+
+// Draw a smooth heat field: paint the coarse grid into an offscreen
+// cell-resolution canvas, then upscale with bilinear smoothing so densities
+// read as soft blobs. Gamma < 1 lifts mid/low density so it's actually visible.
+const GAMMA = 0.5;
+
+function drawHeatmap(canvas, grid, rows, cols) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const W = canvas.width, H = canvas.height;
   ctx.clearRect(0, 0, W, H);
   if (!grid || !rows || !cols) return;
-  const cellW = W / cols, cellH = H / rows;
-  const norm = maxVal > 0 ? maxVal : 1;
+  const norm = normCeiling(grid);
+  if (norm <= 0) return;
+
+  const off = document.createElement("canvas");
+  off.width = cols; off.height = rows;
+  const octx = off.getContext("2d");
+  const img = octx.createImageData(cols, rows);
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const val = (grid[r]?.[c] ?? 0) / norm;
-      if (val < 0.02) continue;
-      const [R, G, B] = lerp(val, COLORMAP);
-      ctx.globalAlpha = Math.min(0.82, 0.14 + val * 0.66);
-      ctx.fillStyle = `rgb(${R},${G},${B})`;
-      ctx.fillRect(c * cellW - 0.5, r * cellH - 0.5, cellW + 1, cellH + 1);
+      const raw = grid[r]?.[c] ?? 0;
+      const i = (r * cols + c) * 4;
+      if (raw <= 0) { img.data[i + 3] = 0; continue; }
+      const t = Math.min(1, raw / norm);
+      const intensity = Math.pow(t, GAMMA);          // lift lows
+      const [R, G, B] = lerp(intensity, COLORMAP);
+      img.data[i] = R; img.data[i + 1] = G; img.data[i + 2] = B;
+      img.data[i + 3] = Math.round(Math.min(0.95, 0.4 + 0.55 * intensity) * 255);
     }
   }
-  ctx.globalAlpha = 1;
+  octx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(off, 0, 0, cols, rows, 0, 0, W, H);
 }
 
 function Legend() {
@@ -134,13 +161,13 @@ export default function SafetyDashboard() {
     fetchHeatmap(params)
       .then(r => {
         const { rows, cols, grid, max, samples } = r.data;
-        drawHeatmap(canvasRef.current, grid, rows, cols, max);
+        drawHeatmap(canvasRef.current, grid, rows, cols);
         let total = 0;
         for (const row of grid) for (const v of row) total += v;
         setStats({ peak: Math.round(max), total: Math.round(total), samples });
       })
       .catch(() => {
-        drawHeatmap(canvasRef.current, null, 0, 0, 0);
+        drawHeatmap(canvasRef.current, null, 0, 0);
         setStats({ peak: 0, total: 0, samples: 0 });
       })
       .finally(() => setLoading(false));

@@ -8,3 +8,12 @@ httpx==0.28.1
 pydantic==2.10.3
 pydantic-settings==2.6.1
 python-dateutil==2.9.0
+
+# ── Demographics worker (sampled face age / gender / emotion) ───────────────
+# Runs CPU-side, off the GStreamer hot path. The worker self-disables (logged)
+# if any of these fail to import, so a bad install never crashes the backend.
+insightface==0.7.3
+onnxruntime==1.19.2
+opencv-python-headless==4.10.0.84
+numpy==1.26.4
+hsemotion-onnx==0.3.1

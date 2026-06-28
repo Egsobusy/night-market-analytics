@@ -12,6 +12,7 @@ import pytest
 from analytics import (
     HeatmapAccumulator,
     LineCrossingTracker,
+    StaticTrackSuppressor,
     StatsCollector,
     TrackRegistry,
     VirtualLine,
@@ -138,6 +139,86 @@ def test_counts_accumulate_per_line():
     assert counts["centre"]["person"] == {"in": 1, "out": 2}
     # other sources are independent and start with no counts
     assert t.counts_for(1) == {"centre": {}}
+
+
+# ── Crossing debounce (anti re-count when a person loiters across the line) ────
+
+def test_cooldown_suppresses_rapid_recross():
+    """A track stepping back and forth within the cooldown counts once, not many."""
+    t = LineCrossingTracker([CENTRE], cooldown_s=2.0)
+    assert t.update(0, 1, 0.5, 0.3, frame_idx=1, timestamp=0.0) == []     # arm
+    assert len(t.update(0, 1, 0.5, 0.7, frame_idx=2, timestamp=0.5)) == 1  # IN counts
+    assert t.update(0, 1, 0.5, 0.3, frame_idx=3, timestamp=1.0) == []      # OUT debounced
+    assert t.update(0, 1, 0.5, 0.7, frame_idx=4, timestamp=1.5) == []      # IN debounced
+    assert t.counts_for(0)["centre"]["person"] == {"in": 1, "out": 0}
+
+
+def test_cooldown_allows_recross_after_window():
+    """A genuine later crossing (beyond cooldown) is still counted."""
+    t = LineCrossingTracker([CENTRE], cooldown_s=2.0)
+    t.update(0, 1, 0.5, 0.3, frame_idx=1, timestamp=0.0)
+    assert len(t.update(0, 1, 0.5, 0.7, frame_idx=2, timestamp=0.5)) == 1   # IN
+    # ...person leaves long after — well past the cooldown window
+    assert len(t.update(0, 1, 0.5, 0.3, frame_idx=999, timestamp=120.0)) == 1  # OUT
+    assert t.counts_for(0)["centre"]["person"] == {"in": 1, "out": 1}
+
+
+def test_cooldown_zero_keeps_every_crossing():
+    """cooldown_s=0 (default) is a no-op: each genuine crossing still counts."""
+    t = LineCrossingTracker([CENTRE])  # default cooldown 0.0
+    t.update(0, 1, 0.5, 0.3, frame_idx=1, timestamp=0.0)
+    assert len(t.update(0, 1, 0.5, 0.7, frame_idx=2, timestamp=0.1)) == 1
+    assert len(t.update(0, 1, 0.5, 0.3, frame_idx=3, timestamp=0.2)) == 1
+    assert t.counts_for(0)["centre"]["person"] == {"in": 1, "out": 1}
+
+
+def test_cooldown_is_per_track_and_line():
+    """The debounce window of one track does not block a different track."""
+    t = LineCrossingTracker([CENTRE], cooldown_s=2.0)
+    t.update(0, 1, 0.5, 0.3, frame_idx=1, timestamp=0.0)
+    assert len(t.update(0, 1, 0.5, 0.7, frame_idx=2, timestamp=0.1)) == 1   # track 1 IN
+    t.update(0, 2, 0.5, 0.3, frame_idx=2, timestamp=0.2)
+    assert len(t.update(0, 2, 0.5, 0.7, frame_idx=3, timestamp=0.3)) == 1   # track 2 IN, independent
+
+
+# ── StaticTrackSuppressor ─────────────────────────────────────────────────────
+
+def test_static_object_suppressed_after_dwell():
+    """A track sitting on one spot past min_seconds is flagged static."""
+    sup = StaticTrackSuppressor(radius=0.02, min_seconds=10.0)
+    assert sup.update(0, 1, 0.4, 0.4, timestamp=0.0) is False   # first sighting: arm
+    assert sup.update(0, 1, 0.405, 0.402, timestamp=5.0) is False  # within radius, not long enough
+    assert sup.update(0, 1, 0.41, 0.40, timestamp=11.0) is True    # still put, dwell exceeded
+
+
+def test_moving_track_never_suppressed():
+    """A track that keeps moving re-anchors and is never flagged."""
+    sup = StaticTrackSuppressor(radius=0.02, min_seconds=10.0)
+    x = 0.1
+    static = False
+    for i in range(20):
+        static = sup.update(0, 1, x, 0.5, timestamp=float(i * 3))
+        x += 0.05   # moves well beyond the radius each step
+    assert static is False
+
+
+def test_static_then_moves_recovers():
+    """Once a static track moves beyond the radius it stops being suppressed."""
+    sup = StaticTrackSuppressor(radius=0.02, min_seconds=10.0)
+    sup.update(0, 1, 0.4, 0.4, timestamp=0.0)
+    assert sup.update(0, 1, 0.4, 0.4, timestamp=11.0) is True      # static
+    assert sup.update(0, 1, 0.6, 0.6, timestamp=12.0) is False     # moved → re-armed
+    assert sup.update(0, 1, 0.6, 0.6, timestamp=13.0) is False     # dwell timer restarted
+
+
+def test_evict_clears_state():
+    sup = StaticTrackSuppressor(radius=0.02, min_seconds=10.0)
+    sup.update(0, 1, 0.4, 0.4, timestamp=0.0)
+    assert len(sup) == 1
+    sup.evict(0, 1)
+    assert len(sup) == 0
+    # after eviction the dwell timer starts fresh, so it's not instantly static
+    assert sup.update(0, 1, 0.4, 0.4, timestamp=11.0) is False
 
 
 def test_jitter_on_line_does_not_overcount():
