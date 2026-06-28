@@ -258,7 +258,11 @@ export default function LiveDashboard({ wsMsg }) {
   const totalIn  = Object.values(perCam).reduce((a, c) => a + c.in,  0);
   const totalOut = Object.values(perCam).reduce((a, c) => a + c.out, 0);
 
-  const Totals = () => (
+  // Built as plain elements (not nested components) so that frequent re-renders
+  // from crossing events reconcile the header instead of remounting it — a fresh
+  // component type each render would unmount/remount WeatherBadge and the Clock,
+  // making the weather chip flicker on and off.
+  const totals = (
     <div style={s.totalRow}>
       <KPI label="In today"  value={totalIn}             color="var(--success)" />
       <KPI label="Out today" value={totalOut}            color="var(--danger)"  />
@@ -266,18 +270,18 @@ export default function LiveDashboard({ wsMsg }) {
     </div>
   );
 
-  const Header = () => (
+  const header = (
     <PageHeader
       title="Live Cameras"
       subtitle="Real-time monitoring with person detection and line-crossing counts. Click a camera to expand."
-      actions={<><WeatherBadge /><Totals /><Clock /></>}
+      actions={<><WeatherBadge />{totals}<Clock /></>}
     />
   );
 
   if (cameras.length === 0) {
     return (
       <div style={s.page}>
-        <Header />
+        {header}
         <div style={s.empty}>
           <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
             <rect x="3" y="8" width="26" height="20" rx="3" stroke="var(--text-muted)" strokeWidth="1.5" />
@@ -365,7 +369,7 @@ export default function LiveDashboard({ wsMsg }) {
   const cols = cameras.length <= 2 ? cameras.length : 2;
   return (
     <div style={s.page}>
-      <Header />
+      {header}
       <div style={{ ...s.grid, gridTemplateColumns: `repeat(${cols}, 1fr)` }}>
         {cameras.map(cam => (
           <CameraTile

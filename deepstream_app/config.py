@@ -59,6 +59,10 @@ class AppConfig:
     evict_grace_frames: int = 45
     max_track_state: int = 5000
     sweep_interval: int = 15  # run the eviction sweep every N frames
+    # Per-(track, line) debounce: a repeat crossing of the same track on the same
+    # line within this many seconds of the last counted one is suppressed, so a
+    # person stepping back and forth across the line counts once, not many times.
+    crossing_cooldown_s: float = 2.0
 
     # ── Encoder / RTSP egress ──────────────────────────────────────────────
     enc_bitrate: int = 6_000_000
@@ -84,6 +88,22 @@ class AppConfig:
     capture_max_per_cam: int = 200        # ring-buffer size per camera
     capture_min_interval_s: float = 0.25  # throttle per camera (≤4/s)
     capture_jpeg_quality: int = 85
+    # Save a clean person crop per crossing (under <stream>/faces) for the
+    # backend demographics worker. Follows the same per-camera capture toggle.
+    capture_faces: bool = True
+    # Demographics yield: on a frame already mapped to BGR (because a crossing
+    # produced a proof image), harvest face crops for the K largest *un-sampled*
+    # people in view — not just the one that crossed — and publish them on
+    # ``<prefix>/face``. People near a crosser get analysed even if they never
+    # crossed, lifting the sample count at ~no extra cost (the frame is already
+    # mapped). ``face_min_width_px`` skips hopeless tiny far crops.
+    face_harvest_per_frame: int = 3
+    face_min_width_px: int = 40
+
+    # ── Static-track suppression (fixed-object false positives) ────────────
+    static_suppress: bool = True
+    static_radius: float = 0.025    # normalised frame units a track may drift
+    static_seconds: float = 20.0    # dwell-in-place before it's deemed static
 
     @classmethod
     def from_env(cls) -> "AppConfig":
@@ -100,6 +120,7 @@ class AppConfig:
             evict_grace_frames=_env_int("NM_EVICT_GRACE_FRAMES", cls.evict_grace_frames),
             max_track_state=_env_int("NM_MAX_TRACK_STATE", cls.max_track_state),
             sweep_interval=_env_int("NM_SWEEP_INTERVAL", cls.sweep_interval),
+            crossing_cooldown_s=_env_float("NM_CROSSING_COOLDOWN", cls.crossing_cooldown_s),
             enc_bitrate=_env_int("NM_ENC_BITRATE", cls.enc_bitrate),
             rtsp_latency_ms=_env_int("NM_RTSP_LATENCY_MS", cls.rtsp_latency_ms),
             rtsp_reconnect_interval_s=_env_int("NM_RTSP_RECONNECT_INTERVAL_S", cls.rtsp_reconnect_interval_s),
@@ -112,4 +133,10 @@ class AppConfig:
             capture_max_per_cam=_env_int("NM_CAPTURE_MAX_PER_CAM", cls.capture_max_per_cam),
             capture_min_interval_s=_env_float("NM_CAPTURE_MIN_INTERVAL_S", cls.capture_min_interval_s),
             capture_jpeg_quality=_env_int("NM_CAPTURE_JPEG_QUALITY", cls.capture_jpeg_quality),
+            capture_faces=os.environ.get("NM_CAPTURE_FACES", "1") not in ("0", "false", "False"),
+            face_harvest_per_frame=_env_int("NM_FACE_HARVEST_PER_FRAME", cls.face_harvest_per_frame),
+            face_min_width_px=_env_int("NM_FACE_MIN_WIDTH", cls.face_min_width_px),
+            static_suppress=os.environ.get("NM_STATIC_SUPPRESS", "1") not in ("0", "false", "False"),
+            static_radius=_env_float("NM_STATIC_RADIUS", cls.static_radius),
+            static_seconds=_env_float("NM_STATIC_SECONDS", cls.static_seconds),
         )

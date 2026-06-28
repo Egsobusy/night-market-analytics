@@ -27,6 +27,7 @@ from pydantic import ValidationError
 from sqlalchemy import delete, text
 
 from database import async_session
+from demographics import enqueue as enqueue_demographics
 from models import CrossingSnapshot, DemographicRecord, HeatmapSnapshot, TrackingEvent, ZoneCount
 from parsers import parse_analytics, parse_crossing
 from websocket_manager import manager as ws_manager
@@ -189,6 +190,10 @@ async def _dispatch(topic: str, payload: dict) -> None:
         await _persist(*rows)
         if snapshot:
             await _prune_snapshots(zone.stream_id)
+        # Clean face crop (people only) → demographics worker, deduped per track.
+        face_crop = payload.get("face_crop")
+        if face_crop and (zone.obj_class or "person") == "person":
+            enqueue_demographics(zone.stream_id, payload.get("track_id"), face_crop)
         await ws_manager.broadcast("crossing", {
             "line_id": zone.zone_id,
             "direction": zone.direction,
@@ -200,6 +205,15 @@ async def _dispatch(topic: str, payload: dict) -> None:
         log.info("crossing | %-3s line=%-16s class=%-10s src=%s%s",
                  (zone.direction or "").upper(), zone.zone_id,
                  zone.obj_class or "?", zone.stream_id, " [snap]" if snapshot else "")
+
+    elif topic == f"{TOPIC_PREFIX}/face":
+        # Harvested person crop (decoupled from crossings) → demographics worker.
+        # The worker dedups per (stream, track) and only persists tracks that
+        # yield a face, so repeated sends for the same track are harmless.
+        face_crop = payload.get("face_crop")
+        if face_crop:
+            enqueue_demographics(payload.get("stream_id", "unknown"),
+                                 payload.get("track_id"), face_crop)
 
     elif topic == f"{TOPIC_PREFIX}/heatmap":
         # Per-camera grids: accumulate for the persisted historical heatmap

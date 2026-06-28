@@ -146,22 +146,38 @@ class LineCrossingTracker:
     # track has to genuinely move across.  ~1.5% of the frame ≈ 16 px at 1080p.
     DEFAULT_BAND = 0.015
 
+    # Per-(track, line) debounce. After a crossing is counted, any further
+    # crossing of the *same track on the same line* within this many seconds is
+    # suppressed (the side state still updates, it just isn't tallied). This is
+    # the fix for one person loitering and stepping back and forth across the
+    # drawn line: the band already kills sub-pixel jitter, but a real to-and-fro
+    # walk produces several genuine crossings — debouncing collapses them to one.
+    # A legitimate enter-then-leave happens minutes apart, far beyond this window,
+    # so it is unaffected. 0 disables the debounce (the default here, so the core
+    # stays policy-free and unit tests are deterministic); the edge enables it via
+    # ``AppConfig.crossing_cooldown_s`` (NM_CROSSING_COOLDOWN, default 2 s).
+    DEFAULT_COOLDOWN_S = 0.0
+
     def __init__(
         self,
         lines: Optional[List[VirtualLine]] = None,
         max_state: int = 5000,
         lines_by_source: Optional[Dict[int, List[VirtualLine]]] = None,
         band: float = DEFAULT_BAND,
+        cooldown_s: float = DEFAULT_COOLDOWN_S,
     ) -> None:
         # lines_by_source takes priority; lines is the global fallback for all sources
         self._global_lines: List[VirtualLine] = list(lines or [])
         self._lines_by_source: Dict[int, List[VirtualLine]] = dict(lines_by_source or {})
         self.max_state = max_state
         self.band = band
+        self.cooldown_s = cooldown_s
         # key -> (committed_side: -1|0|+1, last_frame: int)
         #   committed_side is the side the track is *known* to be on; it only
         #   changes once the track moves a full band past the line.
         self._state: Dict[Tuple[int, int, str], Tuple[int, int]] = {}
+        # key -> timestamp of the last *counted* crossing (debounce anchor).
+        self._last_cross: Dict[Tuple[int, int, str], float] = {}
         # (source_id, line_id) -> {class -> {"in": n, "out": n}} — cumulative
         self._counts: Dict[Tuple[int, str], Dict[str, Dict[str, int]]] = {}
 
@@ -241,7 +257,17 @@ class LineCrossingTracker:
                     t = line.projection_t(norm_x, norm_y)
                     within = -line.ENDPOINT_SLACK <= t <= 1.0 + line.ENDPOINT_SLACK
                     committed = clear_side          # commit regardless (it did move)
-                    if within:
+                    # Debounce: ignore a repeat crossing of the same track on the
+                    # same line within cooldown_s of the last counted one (a person
+                    # walking back and forth across the line is one visit, not many).
+                    last = self._last_cross.get(key)
+                    debounced = (
+                        self.cooldown_s > 0.0
+                        and last is not None
+                        and (ts - last) < self.cooldown_s
+                    )
+                    if within and not debounced:
+                        self._last_cross[key] = ts
                         direction = "in" if clear_side > 0 else "out"
                         self._bump(source_id, line.line_id, obj_class, direction)
                         events.append({
@@ -266,10 +292,14 @@ class LineCrossingTracker:
         """Drop all line state for a track that has left the scene."""
         for line in self._lines_for(source_id):
             self._state.pop((source_id, track_id, line.line_id), None)
+            self._last_cross.pop((source_id, track_id, line.line_id), None)
         # Also clear any stale keys from previously removed lines
         stale = [k for k in self._state if k[0] == source_id and k[1] == track_id]
         for k in stale:
             del self._state[k]
+        stale_x = [k for k in self._last_cross if k[0] == source_id and k[1] == track_id]
+        for k in stale_x:
+            del self._last_cross[k]
 
     def prune(self) -> int:
         """
@@ -283,6 +313,7 @@ class LineCrossingTracker:
         oldest = sorted(self._state, key=lambda k: self._state[k][-1])[:excess]
         for k in oldest:
             del self._state[k]
+            self._last_cross.pop(k, None)
         log.warning("LineCrossingTracker pruned %d stale entries (cap=%d)", excess, self.max_state)
         return excess
 
@@ -333,6 +364,84 @@ class TrackRegistry:
 
     def __len__(self) -> int:
         return len(self._last_seen)
+
+
+# =============================================================================
+# Static-track suppression — kill persistent false positives on fixed objects
+# =============================================================================
+
+class StaticTrackSuppressor:
+    """
+    Flags tracks that sit still on a fixed spot for too long.
+
+    Why this exists
+    ---------------
+    The detector sometimes locks onto a *fixed object* (a menu board, a standee,
+    a bin) and the tracker keeps that phantom ID alive indefinitely — including
+    on frames where the detector doesn't fire, where it survives as a
+    shadow-tracked object with negative confidence. Raising the confidence
+    threshold can't remove it (a shadow track bypasses the gate, and a genuinely
+    over-confident false positive sits above any sane threshold). A real shopper
+    moves; a fixed object never does — so we suppress any track that stays within
+    ``radius`` (normalised frame units) of where we first saw it settle for at
+    least ``min_seconds``.
+
+    Self-healing: the moment a track moves beyond ``radius`` the anchor resets
+    and the dwell timer restarts, so it stops being suppressed immediately. This
+    only removes the object from the current frame's metadata (OSD / heatmap /
+    counting / face capture) — the tracker keeps its own internal state, and a
+    static object never crosses a line anyway, so counts are unaffected.
+
+    Trade-off: a person standing genuinely still longer than ``min_seconds``
+    (e.g. eating at a standing table) is also suppressed until they move. Tune
+    ``min_seconds`` up or disable via ``NM_STATIC_SUPPRESS=0`` if that matters.
+    """
+
+    def __init__(self, radius: float = 0.025, min_seconds: float = 20.0) -> None:
+        self.radius = radius
+        self.min_seconds = min_seconds
+        # key -> (anchor_x, anchor_y, settled_since_ts, last_ts)
+        self._state: Dict[TrackKey, Tuple[float, float, float, float]] = {}
+
+    def update(
+        self,
+        source_id: int,
+        track_id: int,
+        norm_x: float,
+        norm_y: float,
+        timestamp: Optional[float] = None,
+    ) -> bool:
+        """Feed one centroid; return True if this track is currently static."""
+        ts = time.time() if timestamp is None else timestamp
+        key = (source_id, track_id)
+        anchor = self._state.get(key)
+        if anchor is None:
+            self._state[key] = (norm_x, norm_y, ts, ts)
+            return False
+        ax, ay, since, _ = anchor
+        moved = ((norm_x - ax) ** 2 + (norm_y - ay) ** 2) ** 0.5
+        if moved > self.radius:
+            # Re-anchor where it moved to and restart the dwell timer.
+            self._state[key] = (norm_x, norm_y, ts, ts)
+            return False
+        self._state[key] = (ax, ay, since, ts)
+        return (ts - since) >= self.min_seconds
+
+    def evict(self, source_id: int, track_id: int) -> None:
+        self._state.pop((source_id, track_id), None)
+
+    def prune(self, max_state: int = 5000) -> int:
+        """Drop the oldest entries if the dict exceeds ``max_state`` (leak guard)."""
+        excess = len(self._state) - max_state
+        if excess <= 0:
+            return 0
+        oldest = sorted(self._state, key=lambda k: self._state[k][-1])[:excess]
+        for k in oldest:
+            del self._state[k]
+        return excess
+
+    def __len__(self) -> int:
+        return len(self._state)
 
 
 # =============================================================================

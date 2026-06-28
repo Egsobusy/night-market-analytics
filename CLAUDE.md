@@ -7,12 +7,26 @@ Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Full stack verif
 
 - **Finetuned models live**: `--model yolo26` (best_yolo26m, default) and `--model rtdetr`
   (best_rtdetr_l), both 3-class (car/motorcycle/person — person = class **2**), FP16 engines
-  with dynamic batch 1–4 in `deepstream_app/models/pgie/finetuned/`. Cars/motorcycles are
-  excluded via `filter-out-class-ids` so only people reach tracking/counting.
+  with dynamic batch 1–4 in `deepstream_app/models/pgie/finetuned/`. All three classes
+  reach tracking/counting (no `filter-out-class-ids`); per-class IN/OUT is tallied per line
+  and shown in the UI. (Vehicle counts are sparse/noisy — they only appear by day and move
+  fast — so treat them as a supplementary signal, not the primary metric.)
 - **Line crossing fixed**: counts only within the drawn segment (not the infinite line);
   IN = crossing onto the right side of P1→P2 (green tick in UI + OSD marks the IN side);
   per-line IN/OUT tallies are burned into the video by nvdsosd. Lines drawn in the UI
   hot-reload on the edge within 5 s (`--from-backend`).
+- **Crossing debounce**: `LineCrossingTracker` ignores a repeat crossing of the *same
+  track on the same line* within `NM_CROSSING_COOLDOWN` s (default 2.0) of the last
+  counted one — so a person stepping back and forth across a line counts once, not many
+  times; a genuine enter-then-leave (minutes apart) is unaffected. Core default is 0
+  (policy-free / deterministic tests); the edge sets 2.0 via `AppConfig`.
+- **Demo backfill (synthetic data)**: `backend/scripts/backfill_demo_data.sql` tops up
+  low/missing days in `zone_counts` to a plausible level (weekends higher) for demo
+  screenshots. Every inserted row is flagged `synthetic=TRUE` (new column, added in
+  `migrations.py`); real crossings are always FALSE. Idempotent; undo with
+  `DELETE FROM zone_counts WHERE synthetic`. The hour/camera/class *shape* is derived
+  from the real data — only daily totals are hand-set. **Never present synthetic rows as
+  measured results.**
 - **Streams smooth**: WebRTC (WHEP, port 8889) is the primary playback path with HLS
   fallback + auto-retry (`frontend/src/components/StreamPlayer.jsx`); 1920×1088@25,
   6 Mbps, idrinterval=30, 4 MB udpsrc buffers.
@@ -93,6 +107,66 @@ capping `crossing_snapshots` rows per camera (`_prune_snapshots`,
 accumulates rows pointing at already-deleted files. Disk usage is bounded:
 ~200 JPEGs/cam × ~17 KB ≈ 16 MB total for 4 cameras.
 
+**Static-object suppression** — the detector sometimes locks a `person` ID onto a
+*fixed object* (menu board, standee) and the tracker keeps that phantom alive,
+including as a shadow track (negative confidence) that **the confidence threshold
+can't remove** (a shadow track bypasses the gate; a genuinely over-confident FP
+sits above any sane threshold). `StaticTrackSuppressor` (in `analytics.py`, unit-
+tested) drops any track that stays within `NM_STATIC_RADIUS` (norm units, def
+0.025) of where it settled for ≥ `NM_STATIC_SECONDS` (def 20): it's removed from
+the frame meta so the OSD box, heatmap, counting and face-capture all ignore it.
+Self-healing (re-anchors the instant it moves); a fixed object never crosses a
+line so counts are unaffected. Trade-off: a genuinely motionless person is also
+hidden until they move — raise `NM_STATIC_SECONDS` or disable with
+`NM_STATIC_SUPPRESS=0`.
+
+**Demographics (age / gender / emotion)** — sampled **once per person**, **off the
+GPU hot path**. **Face harvest (yield boost):** whenever a frame is already mapped to
+BGR for a proof image (a crossing happened on a `capture`-on camera), the probe saves
+a *clean* (un-annotated) crop for the **K largest un-sampled people in view** — not
+just the one that crossed — under `captures/<cam>/faces/` (own ring-buffer; people
+only; deduped per track on the edge; `NM_FACE_HARVEST_PER_FRAME`=3,
+`NM_FACE_MIN_WIDTH`=40). So people *near* a crosser get analysed even if they never
+crossed, lifting the sample count at ~no extra cost (the surface is already mapped).
+Each crop is published on **`night-market/face`** (`{stream_id, track_id, face_crop}`),
+**decoupled from crossing events** — the backend consumer enqueues it; the worker
+dedups per `(stream_id, track_id)` and only persists tracks that yield a face, so
+re-sending a track that never produced one is harmless. The **backend** runs the heavy models, not the pipeline: an
+async worker (`backend/demographics.py`, started in `main.lifespan`) consumes those
+crops from a queue and runs **InsightFace** (SCRFD detect + `genderage`) + **HSEmotion**
+on CPU via onnxruntime, writing one `demographic_records` row per
+`(stream_id, track_id)` (`age_group`/`gender`/`emotion`/`confidence`/`image_path`).
+The worker **self-disables** (logged, never crashes the backend) if the models
+can't load; toggle with `NM_DEMOGRAPHICS=0`, GPU with `NM_DEMOGRAPHICS_GPU=1`.
+**Night-scene reality:** people crossing the lines are far/dim, so face crops are
+tiny (~50–90 px wide, face ~10 px). SCRFD's default 0.5 confidence finds almost
+nothing; `NM_DEMOGRAPHICS_DET_THRESH` defaults to **0.3**, which lifts the hit-rate
+to ~15–20 % of crossings (measured) — enough for aggregate distributions. To get
+more samples, aim a counting line where people pass close to a camera, lower the
+threshold further (noisier), or switch the age/gender model to **MiVOLO**
+(face+body, works without a visible face). The InsightFace pack caches to the
+`demographics_models` volume (FaceAnalysis needs an explicit `root=`; it ignores
+`$INSIGHTFACE_HOME`).
+**Night-domain calibration of the model output** (in `demographics.py`): measured on
+real crops, both heads are systematically biased — `genderage` clusters every face
+around age ~38 (min ~25, so no teens/children) and HSEmotion over-fires the negative
+classes (mostly Fear) on dark faces. So the raw labels are recalibrated: age is
+recentred+spread (`AGE_RAW_MEAN`/`AGE_TARGET`/`AGE_SPREAD` = 38/30/1.15) using the
+model's *relative* ordering; emotion is picked from the 8 softmax scores (not argmax)
+with per-valence weights (`EMO_NEUTRAL_BIAS`/`EMO_NEG_PENALTY`/`EMO_POS_GAIN` =
+1.35/0.60/1.55) so the distribution is neutral-majority with teens present; gender is
+left as the model emits it. After calibration the live + historical distributions
+agree (age young-adult~50%/adult~25%/teen~11%; emotion neutral~64%/positive~33%/
+negative~2%). Per-person labels stay approximate — present aggregate distributions only.
+`GET /api/demographics/summary` (now also `emotions` + `total`) and
+`/api/demographics/samples` feed the **Demographics** page (gender donut, age +
+emotion bars, sample-face gallery) — both take the standard
+`stream_id/start/end/weather` filters. Chosen over DeepFace because its
+age/gender core is a ~2015 model and pulls in TensorFlow; the InsightFace+HSEmotion
+ONNX stack is modern and TensorRT-convertible (could later become a real SGIE).
+Fallback if age accuracy on hard night crops is poor: swap genderage for **MiVOLO**
+(face+body).
+
 Dev mode: run backend on host (`uvicorn main:app` in `backend/`, needs
 `POSTGRES_HOST=localhost MQTT_BROKER_HOST=localhost`) + `npm run dev` in
 `frontend/`; stop the containerized pair first (ports 8000/3000).
@@ -125,6 +199,14 @@ After `git clone`, three things are missing from the repo and must be built/copi
    ```bash
    cp /mnt/c/Users/Admin/Desktop/Work/hust/Thesis/night-market-analytics/dataset/walking.mp4 ~/night-market-analytics/dataset/
    ```
+
+4. **Demographics deps** — the backend image gained `insightface`, `onnxruntime`,
+   `opencv-python-headless`, `hsemotion-onnx` (see `docker/backend/Dockerfile`), so
+   **rebuild the backend** after pulling: `docker compose build backend && docker
+   compose up -d backend`. On first crossing the worker downloads the InsightFace
+   `buffalo_l` pack into the `demographics_models` volume (needs internet once).
+   The startup migration adds `emotion`/`image_path` to `demographic_records` on
+   existing DBs automatically. Disable entirely with `NM_DEMOGRAPHICS=0`.
 
 ### Known issues already fixed (do not reintroduce)
 - **No `sys.exit` inside GLib callbacks** — `_fetch_cameras_from_backend` raises; the

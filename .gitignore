@@ -39,3 +39,8 @@ Thumbs.db
 
 # crossing proof snapshots (written by the edge, served by the backend)
 captures/
+
+# local working artifacts (not part of the project)
+.claude/
+.slidework/
+night-market-thesis.zip

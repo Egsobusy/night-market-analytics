@@ -48,8 +48,9 @@ import signal
 import sys
 import time
 import urllib.request
+from collections import deque
 from pathlib import Path
-from typing import Dict, List
+from typing import Deque, Dict, List
 
 import paho.mqtt.client as mqtt
 
@@ -63,12 +64,13 @@ import pyds  # noqa: E402
 from analytics import (  # noqa: E402
     HeatmapAccumulator,
     LineCrossingTracker,
+    StaticTrackSuppressor,
     StatsCollector,
     TrackRegistry,
     VirtualLine,
     load_lines,
 )
-from captures import CaptureStore, annotate_crossing  # noqa: E402
+from captures import CaptureStore, annotate_crossing, crop_person  # noqa: E402
 from config import AppConfig  # noqa: E402
 
 logging.basicConfig(
@@ -207,6 +209,33 @@ def _capture_event(evt, rect, frame_bgr, lines, cfg, store, stream_name, track_i
         return None
 
 
+def _capture_face_event(box, frame_bgr, cfg, store, stream_name, track_id):
+    """Store a CLEAN person crop (no overlays) for backend demographics.
+
+    ``box`` is a ``(left, top, width, height)`` tuple in muxer pixels. Saved
+    under a ``<stream>/faces`` sub-ring-buffer so it gets its own bounded
+    rotation and is served from the shared /captures volume; the backend's
+    demographics worker reads it, runs face detect + age/gender/emotion, deduped
+    per (stream, track). Returns the relpath (``<stream>/faces/<file>``) or None.
+    """
+    if frame_bgr is None:
+        return None
+    import cv2  # lazy — edge container only
+    crop = crop_person(frame_bgr, box)
+    if crop is None:
+        return None
+    ok, buf = cv2.imencode(".jpg", crop, [cv2.IMWRITE_JPEG_QUALITY, cfg.capture_jpeg_quality])
+    if not ok:
+        return None
+    ts = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%S_%f")[:-3]
+    basename = f"{ts}_{track_id}.jpg"
+    try:
+        return store.store(f"{stream_name}/faces", buf.tobytes(), basename)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("face crop store failed: %s", exc)
+        return None
+
+
 # =============================================================================
 # GStreamer pad probe — reads batched metadata, drives analytics
 # =============================================================================
@@ -218,6 +247,7 @@ def make_analytics_probe(
     crossing: LineCrossingTracker,
     registry: TrackRegistry,
     stats: StatsCollector,
+    suppressor: "StaticTrackSuppressor | None" = None,
     stream_names: List[str] | None = None,
     capture_store: "CaptureStore | None" = None,
     capture_streams: "set | None" = None,
@@ -244,6 +274,11 @@ def make_analytics_probe(
     class_hist: Dict[str, int] = {}
     capture_off = {"v": capture_store is None}   # disables itself if surface unmappable
     _capture_streams = capture_streams if capture_streams is not None else set()
+    # Bounded LRU of (src_id, track_id) already given a demographics face crop,
+    # so a person crossing several lines is only sampled once on the edge (the
+    # backend dedups again per track). deque caps memory across long runs.
+    face_seen: set = set()
+    face_order: Deque = deque(maxlen=4096)
 
     def _probe(pad, info, _user_data) -> Gst.PadProbeReturn:
         buf = info.get_buffer()
@@ -287,6 +322,9 @@ def make_analytics_probe(
             # Lazy per-frame BGR copy — only fetched if a crossing on this frame
             # actually needs a proof image, so non-crossing frames pay nothing.
             frame_cache = {"bgr": None, "tried": False}
+            # Un-sampled people seen this frame: (area, track_id, box). Harvested
+            # for demographics after the loop IF the frame got mapped to BGR.
+            frame_persons: List[tuple] = []
 
             def _frame_bgr():
                 if frame_cache["bgr"] is None and not frame_cache["tried"]:
@@ -331,11 +369,35 @@ def make_analytics_probe(
                 norm_x = min(1.0, max(0.0, cx / frame_w))
                 norm_y = min(1.0, max(0.0, cy / frame_h))
                 track_id = obj.object_id
+
+                # Static-object suppression: drop persistent fixed-object false
+                # positives (signs, standees) that the confidence gate can't —
+                # they sit above any sane threshold or survive as shadow tracks.
+                # Removing from the frame meta hides the OSD box and keeps them
+                # out of heatmap/counting/face-capture; a fixed object never
+                # crosses a line so counts are unaffected.
+                if suppressor is not None and suppressor.update(src_id, track_id, norm_x, norm_y):
+                    pyds.nvds_remove_obj_meta_from_frame(frame_meta, obj)
+                    n_objects -= 1
+                    l_obj = l_next
+                    continue
+
                 class_hist[obj_class] = class_hist.get(obj_class, 0) + 1
 
                 heatmap.update(norm_x, norm_y)
                 events = crossing.update(src_id, track_id, norm_x, norm_y, batch_idx, obj_class)
                 registry.mark_seen(src_id, track_id, batch_idx)
+
+                # Remember every un-sampled person in view; the largest are
+                # harvested for demographics after the loop (only if the frame
+                # gets mapped to BGR for a proof image, so it costs nothing).
+                if (cfg.capture_faces and obj_class == "person"
+                        and rect.width >= cfg.face_min_width_px
+                        and (src_id, track_id) not in face_seen):
+                    frame_persons.append((
+                        rect.width * rect.height, track_id,
+                        (rect.left, rect.top, rect.width, rect.height),
+                    ))
 
                 # Proof snapshot: capture this object's crop at the crossing frame
                 # (only for cameras with capture enabled).
@@ -364,6 +426,35 @@ def make_analytics_probe(
 
                 l_obj = l_next
 
+            # ── Demographics harvest ───────────────────────────────────────────
+            # If this frame was already mapped to BGR (a crossing produced a proof
+            # image above), sample the largest un-sampled people in view — not just
+            # whoever crossed. Each crop goes out on <prefix>/face; the backend
+            # dedups per (stream, track) and only keeps tracks that yield a face,
+            # so re-sending a track that never produced one is harmless. Zero extra
+            # surface maps: we reuse the proof frame.
+            if (frame_persons and not capture_off["v"]
+                    and frame_cache["bgr"] is not None
+                    and stream_name in _capture_streams):
+                frame_persons.sort(key=lambda p: p[0], reverse=True)
+                for _area, tid, box in frame_persons[:cfg.face_harvest_per_frame]:
+                    if (src_id, tid) in face_seen:
+                        continue
+                    face = _capture_face_event(
+                        box, frame_cache["bgr"], cfg, capture_store, stream_name, tid,
+                    )
+                    if not face:
+                        continue
+                    face_seen.add((src_id, tid))
+                    if len(face_order) == face_order.maxlen:
+                        face_seen.discard(face_order[0])
+                    face_order.append((src_id, tid))
+                    mqtt_pub.publish(
+                        f"{cfg.topic_prefix}/face",
+                        {"stream_id": stream_name, "track_id": int(tid), "face_crop": face},
+                        qos=1,
+                    )
+
             # NOTE: counting lines + IN/OUT tallies are drawn by the frontend as
             # a crisp SVG overlay (components/LineOverlay.jsx). We deliberately do
             # NOT also burn them into the video here — two overlapping renders of
@@ -379,7 +470,11 @@ def make_analytics_probe(
         if run_sweep:
             for src_id, track_id in registry.sweep(batch_idx):
                 crossing.evict(src_id, track_id)
+                if suppressor is not None:
+                    suppressor.evict(src_id, track_id)
             crossing.prune()
+            if suppressor is not None:
+                suppressor.prune()
 
         # ── Publish crossing events (QoS 1 — no loss) ──────────────────────
         for evt in crossing_events:
@@ -873,12 +968,18 @@ def main() -> None:
     heatmaps: Dict[int, HeatmapAccumulator] = {}
     if args.from_backend:
         initial_map = _build_lines_by_source(cameras_data, stream_names)
-        crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map)
+        crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map,
+                                       cooldown_s=cfg.crossing_cooldown_s)
     else:
         lines = load_lines(args.lines)
-        crossing = LineCrossingTracker(lines, max_state=cfg.max_track_state)
+        crossing = LineCrossingTracker(lines, max_state=cfg.max_track_state,
+                                       cooldown_s=cfg.crossing_cooldown_s)
     registry = TrackRegistry(grace_frames=cfg.evict_grace_frames)
     stats = StatsCollector(interval_s=cfg.stats_interval_s)
+    suppressor = (
+        StaticTrackSuppressor(radius=cfg.static_radius, min_seconds=cfg.static_seconds)
+        if cfg.static_suppress else None
+    )
 
     mqtt_pub = MQTTPublisher(cfg.mqtt_host, cfg.mqtt_port)
     mqtt_pub.connect()
@@ -906,7 +1007,7 @@ def main() -> None:
         log.info("Crossing snapshots disabled — no camera has capture enabled")
 
     probe_fn = make_analytics_probe(
-        cfg, mqtt_pub, heatmaps, crossing, registry, stats, stream_names,
+        cfg, mqtt_pub, heatmaps, crossing, registry, stats, suppressor, stream_names,
         capture_store, capture_streams, thresholds,
     )
 

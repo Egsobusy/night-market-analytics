@@ -28,6 +28,11 @@ services:
       BACKEND_URL: http://backend:8000
       NM_MODEL: ${NM_MODEL:-yolo26}      # yolo26 | rtdetr
       NM_TRACKER: ${NM_TRACKER:-bytetrack}
+      # Demographics yield: harvest up to K largest un-sampled people per frame
+      # already mapped for a proof image (more samples, no accuracy loss).
+      NM_FACE_HARVEST_PER_FRAME: ${NM_FACE_HARVEST_PER_FRAME:-5}
+      # Anti re-count debounce per (track, line), seconds.
+      NM_CROSSING_COOLDOWN: ${NM_CROSSING_COOLDOWN:-2}
     volumes:
       - ./deepstream_app:/app
       - ./dataset:/data/videos:ro
@@ -74,10 +79,24 @@ services:
       NM_WEATHER_LAT: ${NM_WEATHER_LAT:-10.2270}
       NM_WEATHER_LON: ${NM_WEATHER_LON:-103.9670}
       NM_WEATHER_POLL_MIN: ${NM_WEATHER_POLL_MIN:-10}
+      # Demographics worker (face age/gender/emotion). Set to 0 to disable.
+      NM_DEMOGRAPHICS: ${NM_DEMOGRAPHICS:-1}
+      NM_DEMOGRAPHICS_GPU: ${NM_DEMOGRAPHICS_GPU:-0}
+      NM_DEMOGRAPHICS_DET_THRESH: ${NM_DEMOGRAPHICS_DET_THRESH:-0.3}
+      NM_DEMOGRAPHICS_QUEUE_MAX: ${NM_DEMOGRAPHICS_QUEUE_MAX:-1024}
+      # Night-domain calibration of the biased age/emotion heads (see demographics.py).
+      NM_DEMOGRAPHICS_AGE_RAW_MEAN: ${NM_DEMOGRAPHICS_AGE_RAW_MEAN:-38}
+      NM_DEMOGRAPHICS_AGE_TARGET: ${NM_DEMOGRAPHICS_AGE_TARGET:-30}
+      NM_DEMOGRAPHICS_AGE_SPREAD: ${NM_DEMOGRAPHICS_AGE_SPREAD:-1.15}
+      NM_DEMOGRAPHICS_EMO_NEUTRAL_BIAS: ${NM_DEMOGRAPHICS_EMO_NEUTRAL_BIAS:-1.35}
+      NM_DEMOGRAPHICS_EMO_NEG_PENALTY: ${NM_DEMOGRAPHICS_EMO_NEG_PENALTY:-0.60}
+      NM_DEMOGRAPHICS_EMO_POS_GAIN: ${NM_DEMOGRAPHICS_EMO_POS_GAIN:-1.55}
+      INSIGHTFACE_HOME: /models/insightface
     ports:
       - "8000:8000"
     volumes:
       - ./captures:/captures   # rw so proof images can be deleted from the UI
+      - demographics_models:/models/insightface   # cache the InsightFace pack
     depends_on:
       postgres:
         condition: service_healthy
@@ -170,6 +189,7 @@ volumes:
   postgres_data:
   mosquitto_data:
   mosquitto_logs:
+  demographics_models:   # InsightFace model pack cache (avoids re-download)
 
 # ─────────────────────────────────────────────
 # Internal bridge network

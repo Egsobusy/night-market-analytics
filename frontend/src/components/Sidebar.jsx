@@ -15,6 +15,9 @@ const NAV = [
     group: "Analytics",
     items: [
       { to: "/analytics", label: "Explorer",     icon: IconExplorer, minRole: "user" },
+      { to: "/compare",   label: "Comparison",   icon: IconCompare,  minRole: "user" },
+      { to: "/forecast",  label: "Forecast",     icon: IconForecast, minRole: "user" },
+      { to: "/demographics", label: "Demographics", icon: IconDemographics, minRole: "user" },
       { to: "/bi",        label: "BI Dashboard", icon: IconBI,       minRole: "operator" },
       { to: "/reports",   label: "Reports",      icon: IconReports,  minRole: "operator" },
     ],
@@ -152,6 +155,35 @@ function IconExplorer() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
       <polyline points="1,12 5,7 8,9 11,4 15,6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function IconCompare() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <rect x="2" y="6" width="3.5" height="8" stroke="currentColor" strokeWidth="1.5" />
+      <rect x="10.5" y="2" width="3.5" height="12" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+function IconForecast() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <polyline points="1,11 5,7 8,9 15,3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="0 0" />
+      <polyline points="11,3 15,3 15,7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function IconDemographics() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+      <circle cx="5.5" cy="5" r="2.3" stroke="currentColor" strokeWidth="1.5" />
+      <circle cx="11" cy="6" r="1.8" stroke="currentColor" strokeWidth="1.5" />
+      <path d="M1.5 14c0-2.2 1.8-3.8 4-3.8s4 1.6 4 3.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+      <path d="M10 10.6c1.9-.1 4 1.2 4 3.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
 }

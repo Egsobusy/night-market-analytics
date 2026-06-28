@@ -5,10 +5,47 @@ import {
 } from "recharts";
 import {
   fetchHourlyTraffic, fetchTimeline, fetchDemographics, fetchZones, fetchCameras,
+  fetchCalendar, fetchWeatherTraffic, fetchDwellHistogram,
 } from "../api/http";
 import PageHeader from "../components/PageHeader";
 
 const COLORS = ["#4f8ef7", "#38a169", "#d69e2e", "#e53e3e", "#805ad5", "#dd6b20"];
+const WEATHER_COLOR = { Clear: "#4f8ef7", Cloudy: "#a0aec0", Rain: "#3182ce", Storm: "#805ad5", Fog: "#718096" };
+
+// Calendar heatmap (weekday × hour-of-day). Module-level so it never remounts.
+function CalendarHeatmap({ matrix, max, dowLabels }) {
+  if (!matrix || !matrix.length) return <div style={s.empty}>No data</div>;
+  const color = (v) => {
+    if (!v || !max) return "var(--bg-base)";
+    const t = Math.pow(v / max, 0.55);            // gamma so low cells stay visible
+    return `rgba(79, 142, 247, ${0.12 + t * 0.88})`;
+  };
+  const hourTicks = [0, 3, 6, 9, 12, 15, 18, 21];
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <div style={{ display: "grid", gridTemplateColumns: "34px repeat(24, 1fr)", gap: 2, minWidth: 560 }}>
+        <div />
+        {Array.from({ length: 24 }, (_, h) => (
+          <div key={h} style={s.calHourLbl}>{hourTicks.includes(h) ? h : ""}</div>
+        ))}
+        {matrix.map((row, d) => (
+          <CalRow key={d} label={dowLabels?.[d] ?? d} row={row} color={color} />
+        ))}
+      </div>
+    </div>
+  );
+}
+function CalRow({ label, row, color }) {
+  return (
+    <>
+      <div style={s.calDowLbl}>{label}</div>
+      {row.map((v, h) => (
+        <div key={h} title={`${label} ${String(h).padStart(2, "0")}:00 — ${v.toLocaleString()} IN`}
+             style={{ ...s.calCell, background: color(v) }} />
+      ))}
+    </>
+  );
+}
 const TT = {
   contentStyle: { background: "var(--bg-card)", border: "1px solid var(--border)", borderRadius: 6, fontSize: 12 },
   labelStyle:   { color: "var(--text-sec)" },
@@ -21,18 +58,27 @@ function fmt(dt) {
   return new Date(dt).toLocaleDateString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+// Format a Date as a *local* "YYYY-MM-DDTHH:mm" for a datetime-local input.
+// (toISOString() is UTC; the input mis-reads it as local and shifts the window
+// by the timezone offset, hiding recent rows — BI uses hours= so was unaffected.)
+const toLocalInput = (d) =>
+  new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+
 export default function AnalyticsDashboard() {
   const [cameras, setCameras]   = useState([]);
   const [streamId, setStreamId] = useState("");
   const [startDate, setStart]   = useState(() => {
-    const d = new Date(); d.setDate(d.getDate() - 7); return d.toISOString().slice(0, 16);
+    const d = new Date(); d.setDate(d.getDate() - 7); return toLocalInput(d);
   });
-  const [endDate, setEnd]       = useState(() => new Date().toISOString().slice(0, 16));
+  const [endDate, setEnd]       = useState(() => toLocalInput(new Date()));
 
   const [hourly, setHourly]     = useState([]);
   const [timeline, setTimeline] = useState([]);
   const [demo, setDemo]         = useState({ gender: {}, age_groups: {} });
   const [zones, setZones]       = useState([]);
+  const [calendar, setCalendar] = useState({ matrix: [], max: 0, dow_labels: [] });
+  const [weatherT, setWeatherT] = useState([]);
+  const [dwell, setDwell]       = useState({ buckets: [], avg_secs: 0, median_secs: 0, total_tracks: 0 });
   const [loading, setLoading]   = useState(false);
 
   useEffect(() => {
@@ -51,11 +97,17 @@ export default function AnalyticsDashboard() {
       fetchTimeline({ ...params, minutes: 60 * 24 * 8 }),
       fetchDemographics({ ...params, hours: 24 * 8 }),
       fetchZones({ ...params, hours: 24 * 8 }),
-    ]).then(([h, t, d, z]) => {
+      fetchCalendar({ ...params, hours: 24 * 30 }),
+      fetchWeatherTraffic({ ...params, hours: 24 * 30 }),
+      fetchDwellHistogram({ ...params }),
+    ]).then(([h, t, d, z, cal, wt, dw]) => {
       setHourly(h.data.map(r => ({ ...r, hour: new Date(r.hour).toLocaleDateString("en-US", { month: "short", day: "numeric", hour: "2-digit" }) })));
       setTimeline(t.data.map(r => ({ ...r, ts: new Date(r.ts).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) })));
       setDemo(d.data);
       setZones(z.data);
+      setCalendar(cal.data);
+      setWeatherT(wt.data);
+      setDwell(dw.data);
     }).catch(console.error).finally(() => setLoading(false));
   };
 
@@ -71,6 +123,24 @@ export default function AnalyticsDashboard() {
     zoneMap[z.zone_id][z.direction] = z.total;
   });
   const zoneData = Object.values(zoneMap);
+
+  // Cumulative net flow (IN − OUT) across the window — a proxy for how the
+  // occupancy builds and drains through the evening. Lines aren't strict
+  // entry/exit gates, so it's labelled "net flow", not "people inside".
+  let running = 0;
+  const occupancy = timeline.map(r => {
+    running += (r.in || 0) - (r.out || 0);
+    return { ts: r.ts, net: running };
+  });
+  const totalIn  = timeline.reduce((a, r) => a + (r.in || 0), 0);
+  const totalOut = timeline.reduce((a, r) => a + (r.out || 0), 0);
+  const netFlow  = totalIn - totalOut;
+
+  const weatherData = (weatherT || []).map(w => ({
+    weather: w.weather, in: w.in, out: w.out, in_per_hour: w.in_per_hour,
+  }));
+
+  const fmtDur = (s) => (s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s` : `${Math.round(s)}s`);
 
   return (
     <div style={s.page}>
@@ -188,6 +258,83 @@ export default function AnalyticsDashboard() {
           }
         </div>
 
+        {/* Calendar heatmap (weekday × hour) */}
+        <div className="card" style={{ ...s.chartCard, gridColumn: "1 / -1" }}>
+          <div style={s.chartTitle}>
+            Footfall Calendar — weekday × hour ({calendar.tz || "local"})
+          </div>
+          <CalendarHeatmap matrix={calendar.matrix} max={calendar.max} dowLabels={calendar.dow_labels} />
+        </div>
+
+        {/* Cumulative net flow (occupancy proxy) */}
+        <div className="card" style={{ ...s.chartCard, gridColumn: "1 / -1" }}>
+          <div style={s.netHead}>
+            <div style={s.chartTitle}>Cumulative Net Flow (IN − OUT)</div>
+            <div style={s.netKpi}>
+              <span style={{ color: COLORS[1] }}>IN {totalIn.toLocaleString()}</span>
+              <span style={{ color: COLORS[3] }}>OUT {totalOut.toLocaleString()}</span>
+              <span style={{ color: netFlow >= 0 ? COLORS[1] : COLORS[3], fontWeight: 700 }}>
+                NET {netFlow >= 0 ? "+" : ""}{netFlow.toLocaleString()}
+              </span>
+            </div>
+          </div>
+          {occupancy.length === 0
+            ? <div style={s.empty}>No data in this window</div>
+            : <ResponsiveContainer width="100%" height={200}>
+                <LineChart data={occupancy} margin={{ top: 4, right: 8, bottom: 40, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="ts" tick={{ ...AXIS, angle: -35, textAnchor: "end" }} interval="preserveStartEnd" />
+                  <YAxis tick={AXIS} />
+                  <Tooltip {...TT} />
+                  <Line type="monotone" dataKey="net" name="Net (IN−OUT)" stroke={COLORS[0]} dot={false} strokeWidth={1.5} />
+                </LineChart>
+              </ResponsiveContainer>
+          }
+        </div>
+
+        {/* Footfall vs weather */}
+        <div className="card" style={{ ...s.chartCard, gridColumn: "1 / -1" }}>
+          <div style={s.chartTitle}>Footfall by Weather (IN per active hour)</div>
+          {weatherData.length === 0
+            ? <div style={s.empty}>No weather-tagged traffic in this window</div>
+            : <ResponsiveContainer width="100%" height={200}>
+                <BarChart data={weatherData} margin={{ top: 4, right: 8, bottom: 8, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="weather" tick={AXIS} />
+                  <YAxis tick={AXIS} />
+                  <Tooltip {...TT} />
+                  <Bar dataKey="in_per_hour" name="IN / hour" radius={[3, 3, 0, 0]}>
+                    {weatherData.map((d, i) => <Cell key={i} fill={WEATHER_COLOR[d.weather] || COLORS[i % COLORS.length]} />)}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+          }
+        </div>
+
+        {/* Dwell-time distribution */}
+        <div className="card" style={{ ...s.chartCard, gridColumn: "1 / -1" }}>
+          <div style={s.netHead}>
+            <div style={s.chartTitle}>Dwell-time Distribution (time in view per person)</div>
+            <div style={s.netKpi}>
+              <span>median <b style={{ color: "var(--text-pri)" }}>{fmtDur(dwell.median_secs || 0)}</b></span>
+              <span>avg <b style={{ color: "var(--text-pri)" }}>{fmtDur(dwell.avg_secs || 0)}</b></span>
+              <span>{(dwell.total_tracks || 0).toLocaleString()} tracks</span>
+            </div>
+          </div>
+          {(dwell.buckets || []).length === 0 || !dwell.total_tracks
+            ? <div style={s.empty}>No tracking data in this window</div>
+            : <ResponsiveContainer width="100%" height={200}>
+                <BarChart data={dwell.buckets} margin={{ top: 4, right: 8, bottom: 4, left: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="bucket" tick={AXIS} />
+                  <YAxis tick={AXIS} allowDecimals={false} />
+                  <Tooltip {...TT} />
+                  <Bar dataKey="count" name="People" fill={COLORS[4]} radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+          }
+        </div>
+
       </div>
     </div>
   );
@@ -205,4 +352,9 @@ const s = {
   chartCard:  { padding: "14px 16px" },
   chartTitle: { fontSize: 12, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.07em", color: "var(--text-sec)", marginBottom: 12 },
   empty:      { color: "var(--text-muted)", fontSize: 12, padding: "40px 0", textAlign: "center" },
+  netHead:    { display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 },
+  netKpi:     { display: "flex", gap: 14, fontSize: 13, fontFamily: "var(--font-mono)", marginBottom: 12 },
+  calCell:    { height: 16, borderRadius: 2 },
+  calHourLbl: { fontSize: 9, color: "var(--text-muted)", textAlign: "center", lineHeight: "12px" },
+  calDowLbl:  { fontSize: 10, color: "var(--text-sec)", display: "flex", alignItems: "center", justifyContent: "flex-end", paddingRight: 6 },
 };
