@@ -1,47 +1,29 @@
--- ============================================================================
--- Demo data backfill for demographic_records (age / gender / emotion)
--- ============================================================================
--- WHY
---   The real demographics worker only labels people whose night face crop is
---   detectable (~15-20%), so the count climbs slowly and the live distribution
---   is noisy (no teens, emotion skewed negative). For the thesis demo we top it
---   up to a fuller, more believable distribution.
+-- Demo data backfill for demographic_records (age / gender / emotion). Real
+-- worker only labels ~15-20% of crossings (noisy, no teens) so this tops up
+-- to a fuller, more believable distribution.
 --
--- HONESTY / REVERSIBILITY
---   Every row is flagged `synthetic = TRUE`; real worker rows are FALSE and are
---   never modified. Synthetic rows have NO image_path, so the "Recent Samples"
---   face gallery keeps showing only genuine crops. Undo with:
---       DELETE FROM demographic_records WHERE synthetic;
---   Do NOT present synthetic distributions as measured results.
+-- Every row is flagged synthetic = TRUE, has no image_path (face gallery
+-- stays genuine-only), and never touches real rows. Undo:
+--   DELETE FROM demographic_records WHERE synthetic;
+-- Do NOT present synthetic distributions as measured results.
 --
--- Target shape (synthetic marginals, drawn independently per person):
---   gender : female 52% / male 48%        (rebalanced from the noisy real lean)
---   age    : child 4 · teen 12 · young-adult 30 · adult 32 · middle-aged 15 · senior 7  (%)
---   emotion: neutral 60% · positive 36% · negative 4%   (neutral majority, negative least)
+-- Target marginals: gender female 52/male 48; age child 4/teen 12/young-adult
+-- 30/adult 32/middle-aged 15/senior 7 (%); emotion neutral 60/positive 36/negative 4 (%).
 --
--- Idempotent: clears its own previous synthetic rows first.
--- Run: docker exec -i postgres psql -U admin -d night_market < backfill_demographics.sql
--- ============================================================================
+-- Idempotent. Run: docker exec -i postgres psql -U admin -d night_market < backfill_demographics.sql
 
 BEGIN;
 
 ALTER TABLE demographic_records ADD COLUMN IF NOT EXISTS synthetic BOOLEAN NOT NULL DEFAULT FALSE;
 DELETE FROM demographic_records WHERE synthetic;
 
--- 14k synthetic people, unique track ids (9_000_000+) so they never collide with
--- real tracks; event_time spread over the data window's evenings (local ~18-24h,
--- i.e. UTC 11-17) so they fall inside the dashboard's default range and weather/
--- time filters still apply.
--- The per-person random draws live in a subquery with `OFFSET 0` — an
--- optimisation fence that stops Postgres flattening it and evaluating the
--- volatile random() just once for the whole statement (which would make every
--- synthetic person identical).
+-- 14k synthetic people, track ids 9_000_000+ (never collide with real tracks),
+-- spread over the last ~7 days, evenings (UTC 11-17 ≈ local 18-24h).
+-- Random draws use a subquery with OFFSET 0 to stop Postgres flattening it and
+-- evaluating random() once for the whole statement.
 INSERT INTO demographic_records
     (event_time, stream_id, track_id, age_group, gender, emotion, confidence, synthetic)
 SELECT
-    -- Spread over the last ~7 days (the Demographics page's default window) so
-    -- every synthetic person counts in it and dominates the real negative-skewed
-    -- minority; base 06-16, evenings (UTC 11-17 ≈ local 18-24h).
     (TIMESTAMP '2026-06-16 11:00:00'
         + (floor(s.r_day  * 7)::int   || ' days')::interval
         + (floor(s.r_min  * 360)::int || ' minutes')::interval) AT TIME ZONE 'UTC',

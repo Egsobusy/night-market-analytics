@@ -1,10 +1,5 @@
-"""
-Data administration — selective erasure of analytics data.
-
-DELETE /api/data lets an operator wipe tracking/zone/demographic rows,
-optionally restricted by time window and/or camera (stream_id).  Camera
-configuration (cameras / camera_lines) is never touched here.
-"""
+"""DELETE /api/data wipes tracking/zone/demographic rows, optionally by time
+window/camera; never touches camera config."""
 
 from datetime import datetime, timezone
 from typing import Optional

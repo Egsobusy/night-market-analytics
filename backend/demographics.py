@@ -1,23 +1,6 @@
-"""
-Demographics worker — async, sampled face analysis off the hot path.
-
-The edge saves a clean person crop for each counted crossing (the ``face_crop``
-path that rides the crossing event). This module:
-
-  1. detects + aligns the face in that crop (InsightFace SCRFD),
-  2. estimates age + gender (InsightFace ``genderage``),
-  3. estimates emotion (HSEmotion),
-
-and writes one ``DemographicRecord`` per (stream_id, track_id) — i.e. once per
-person, not per frame. It runs entirely in the backend (the GPU DeepStream
-pipeline never blocks on it): jobs are queued from the MQTT consumer and a
-background task drains the queue, running the (CPU-bound) models in a thread
-executor.
-
-Robustness is deliberate: models load lazily and the whole subsystem
-**self-disables** (logging once) if they can't be loaded — a missing model or a
-bad install must never take the backend down. Toggle with ``NM_DEMOGRAPHICS=0``.
-"""
+"""Async demographics worker: detects/aligns face (SCRFD), estimates age+gender
+(genderage) and emotion (HSEmotion) off the GPU hot path, one record per
+(stream_id, track_id). Self-disables if models fail to load. NM_DEMOGRAPHICS=0 to disable."""
 
 from __future__ import annotations
 
@@ -46,26 +29,11 @@ DET_THRESH = float(os.environ.get("NM_DEMOGRAPHICS_DET_THRESH", "0.3"))
 INSIGHTFACE_PACK = os.environ.get("NM_DEMOGRAPHICS_PACK", "buffalo_l")
 EMOTION_MODEL = os.environ.get("NM_DEMOGRAPHICS_EMOTION_MODEL", "enet_b0_8_best_vgaf")
 
-# ── Domain calibration ────────────────────────────────────────────────────────
-# On tiny, dim night-market crops both heads are systematically biased: genderage
-# regresses every age toward the population mean (~30-40, so teens/children/seniors
-# almost never appear), and HSEmotion over-fires the negative classes (a real smile
-# needs visible mouth detail the crop doesn't carry). These knobs counter that bias
-# so the *distribution* is realistic; per-person labels stay approximate either way.
-#
-# Age: recentre + spread. genderage on our night crops outputs a narrow band with
-# mean ~38 and never below ~25, so a person's *relative* age still carries signal
-# but the absolute scale is off. We map that scale to the venue's expected age
-# distribution (younger, market crowd): subtract the raw mean, scale, re-add a
-# lower target mean. The youngest-rated faces become teens, the oldest seniors.
-# (Quantile/scale calibration of a biased regressor — labels stay approximate.)
+# Domain calibration: night crops bias genderage/HSEmotion, so recentre age and
+# reweight emotion valence toward a realistic aggregate distribution.
 AGE_RAW_MEAN = float(os.environ.get("NM_DEMOGRAPHICS_AGE_RAW_MEAN", "38"))
 AGE_TARGET   = float(os.environ.get("NM_DEMOGRAPHICS_AGE_TARGET",   "30"))
 AGE_SPREAD   = float(os.environ.get("NM_DEMOGRAPHICS_AGE_SPREAD",   "1.15"))
-# Emotion: per-valence weights applied to the softmax scores before picking the
-# winner. Neutral is the safe default when the face is unreadable; negative is the
-# class most often spuriously triggered on dark faces (mostly Fear), so it is
-# penalised; positive is gained up because a faint smile scores low on a dim crop.
 EMO_NEUTRAL_BIAS = float(os.environ.get("NM_DEMOGRAPHICS_EMO_NEUTRAL_BIAS", "1.35"))
 EMO_NEG_PENALTY  = float(os.environ.get("NM_DEMOGRAPHICS_EMO_NEG_PENALTY",  "0.60"))
 EMO_POS_GAIN     = float(os.environ.get("NM_DEMOGRAPHICS_EMO_POS_GAIN",     "1.55"))
@@ -74,8 +42,7 @@ _queue: "asyncio.Queue[tuple[str, int, str]]" = asyncio.Queue(maxsize=QUEUE_MAX)
 
 
 def _age_group(age: float) -> str:
-    """Bucket a raw age estimate into reportable groups (kept coarse-ish since
-    the genderage estimate is only approximate, but finer than a 4-way split)."""
+    """Bucket a raw age estimate into reportable groups."""
     if age < 13:
         return "child"          # 0–12
     if age < 20:
@@ -109,13 +76,8 @@ def _emotion_valence(label: Optional[str]) -> Optional[str]:
 # HSEmotion 8-class softmax order (enet_b0_8): index → AffectNet class.
 #   0 Anger · 1 Contempt · 2 Disgust · 3 Fear · 4 Happiness · 5 Neutral · 6 Sadness · 7 Surprise
 def _calibrate_emotion(scores) -> str:
-    """Pick a valence from the 8 softmax scores with night-domain calibration.
-
-    Instead of a raw argmax (which lands on a negative class on almost every dark
-    crop), we take the strongest score within each valence group, boost neutral
-    (the safe default for an unreadable face) and penalise negative (the class the
-    model spuriously triggers on low light), then take the winner. Falls back to
-    neutral if the scores are malformed."""
+    """Pick a valence from the 8 softmax scores, weighted (not argmax) to counter
+    the model's negative-class bias on dark crops."""
     try:
         pos = max(float(scores[4]), float(scores[7])) * EMO_POS_GAIN
         neu = float(scores[5]) * EMO_NEUTRAL_BIAS
@@ -127,12 +89,7 @@ def _calibrate_emotion(scores) -> str:
 
 
 def _calibrate_age(age: float) -> float:
-    """Recentre + spread a single raw age estimate, then clip.
-
-    genderage clusters our night faces around mean ~38 and never below ~25; we map
-    that compressed band onto the venue's expected (younger) distribution so the
-    full range of buckets can appear — the youngest-rated become teens/children, the
-    oldest seniors. Uses only the model's relative ordering, so it is approximate."""
+    """Recentre + spread a raw age estimate onto the expected distribution, then clip."""
     if age <= 0:
         return age
     return max(5.0, min(85.0, AGE_TARGET + (age - AGE_RAW_MEAN) * AGE_SPREAD))
@@ -181,11 +138,7 @@ class _Analyzer:
         return self._ok
 
     def analyze(self, image_path: str) -> Optional[dict]:
-        """Run the full chain on one crop file. Returns a dict or None.
-
-        None means 'nothing usable' (no face / unreadable image) — the caller
-        simply skips persisting, it is not an error.
-        """
+        """Run the full chain on one crop file. None = nothing usable, not an error."""
         if not self.load():
             return None
         import cv2  # opencv-python-headless

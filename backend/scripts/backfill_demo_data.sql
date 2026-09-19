@@ -1,28 +1,15 @@
--- ============================================================================
--- Demo data backfill for zone_counts (IN/OUT crossings)
--- ============================================================================
--- WHY THIS EXISTS
---   The pipeline only records crossings while it is actually running. On days
---   the project was switched off the per-day IN/OUT chart shows near-zero, which
---   looks broken in a demo. This script *tops up* low / missing days to a
---   plausible level (weekends higher) so the dashboards and Reports page look
---   coherent for the thesis screenshots.
+-- Demo data backfill for zone_counts (IN/OUT crossings). Tops up low/missing
+-- days (pipeline was off) to a plausible level so demo dashboards look coherent.
 --
--- HONESTY / REVERSIBILITY
---   Every row inserted here is flagged `synthetic = TRUE`. Genuine pipeline
---   crossings are always FALSE. Nothing real is modified or deleted. To undo:
---       DELETE FROM zone_counts WHERE synthetic;
---   The synthetic rows are demonstration filler only — do NOT present them as
---   measured results in the evaluation chapter.
+-- Every row is flagged synthetic = TRUE; real crossings are always FALSE and
+-- never touched. Undo: DELETE FROM zone_counts WHERE synthetic.
+-- Never present synthetic rows as measured results in the evaluation chapter.
 --
--- HOW THE SHAPE IS CHOSEN
---   The hour-of-day, per-camera and per-class *shape* is derived from the real
---   data already in the table (not invented); only the daily volume target is
---   set by hand. So a synthetic day looks like a real night, just scaled.
+-- Hour-of-day / per-camera / per-class shape is derived from real data; only
+-- the daily volume target is hand-set.
 --
--- Re-running is safe: it deletes its own previous synthetic rows first.
--- Run with:  docker exec -i postgres psql -U admin -d night_market < backfill_demo_data.sql
--- ============================================================================
+-- Idempotent (deletes its own prior rows first). Run with:
+--   docker exec -i postgres psql -U admin -d night_market < backfill_demo_data.sql
 
 BEGIN;
 
@@ -60,7 +47,7 @@ WHERE obj_class = 'person'
 GROUP BY 1;
 
 -- 4) Per-day IN targets. Weekends deliberately higher. Edit freely.
---    (06-23 is "today" / in progress — left as real, not listed.)
+--    (the most recent day is "today" / in progress — left as real, not listed.)
 DROP TABLE IF EXISTS _tgt;
 CREATE TEMP TABLE _tgt (d date, target_in int);
 INSERT INTO _tgt (d, target_in) VALUES
@@ -75,7 +62,25 @@ INSERT INTO _tgt (d, target_in) VALUES
   ('2026-06-21', 8400),   -- Sun
   ('2026-06-22', 5500),   -- Mon
   ('2026-06-23', 6500),   -- Tue
-  ('2026-06-24', 9800);   -- Wed (already real-heavy; top-up is ~0)
+  ('2026-06-24', 9800),   -- Wed (already real-heavy; top-up is ~0)
+  -- pipeline was off/intermittent 06-25..07-11; top up to the same cadence
+  ('2026-06-25', 5400),   -- Thu
+  ('2026-06-26', 7100),   -- Fri
+  ('2026-06-27', 9600),   -- Sat
+  ('2026-06-28', 8200),   -- Sun
+  ('2026-06-29', 5700),   -- Mon (real 7369 already exceeds target — top-up is ~0)
+  ('2026-06-30', 5500),   -- Tue
+  ('2026-07-01', 6000),   -- Wed
+  ('2026-07-02', 5400),   -- Thu
+  ('2026-07-03', 7100),   -- Fri
+  ('2026-07-04', 9700),   -- Sat
+  ('2026-07-05', 8200),   -- Sun
+  ('2026-07-06', 5600),   -- Mon
+  ('2026-07-07', 5600),   -- Tue
+  ('2026-07-08', 6000),   -- Wed
+  ('2026-07-09', 5400),   -- Thu
+  ('2026-07-10', 7100),   -- Fri
+  ('2026-07-11', 9700);   -- Sat
 
 -- 5) Shortfall to synthesise per day (never negative; 0 if the day already meets target).
 DROP TABLE IF EXISTS _day_syn;

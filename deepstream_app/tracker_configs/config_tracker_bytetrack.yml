@@ -31,9 +31,10 @@ NvByteTrack:
   # ── Track buffer ────────────────────────────────────────────────────────────
   # Maximum number of frames a lost track is kept alive (Kalman-predicted)
   # before it is permanently deleted.
-  # Rule of thumb: fps * max_occlusion_seconds.
-  # 25 fps × 1.2 s = 30 frames.
-  trackBuffer: 30
+  # Rule of thumb: fps * max_occlusion_seconds. 25 fps × 2.4 s = 60 frames.
+  # Long enough that StaticTrackSuppressor's 20 s dwell timer survives brief
+  # occlusion flicker on a static false positive without a track-ID reset.
+  trackBuffer: 60
 
   # ── Association cost ────────────────────────────────────────────────────────
   # Minimum IoU required to accept a detection-to-track assignment.

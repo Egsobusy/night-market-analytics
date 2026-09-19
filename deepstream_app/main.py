@@ -9,33 +9,6 @@ One GStreamer process batches N camera sources through a single GPU context:
         ─► nvstreamdemux ─► per-source: nvvideoconvert ─► nvdsosd
                             ─► nvv4l2h264enc ─► udpsink (→ GstRtspServer → MediaMTX)
 
-Analytics payloads (night-market/analytics) are published directly from the
-probe via paho, one message per detected object every heatmap_interval batches.
-This bypasses nvmsgbroker, which loses NvDsBatchMeta on tee branches due to
-GstBaseTransform's buffer COW copy not preserving GstMeta.
-
-Why batched (vs one process per camera)
----------------------------------------
-For 2–3 cameras a single batched pipeline shares one GPU context and one
-inference/tracking pass across all streams (the pattern the production ASCS
-edge converged on), instead of N independent processes each with batch-size 1.
-The analytics probe reads ``NvDsBatchMeta`` once per batch and fans per-source
-results out by ``source_id``.
-
-All pyds-free logic lives in ``analytics.py`` (unit-tested); this file is the
-thin GStreamer/pyds adapter plus MQTT egress.
-
-Usage
------
-  # single file
-  python3 main.py --source file:///data/videos/walking.mp4
-
-  # two cameras, named cam0 / cam1
-  python3 main.py --source rtsp://camA/stream --source rtsp://camB/stream \
-                  --stream-name cam0 --stream-name cam1 --tracker nvdcf
-
-  # headless benchmark (no RTSP egress)
-  python3 main.py --source file:///data/videos/walking.mp4 --no-rtsp
 """
 
 from __future__ import annotations
@@ -119,10 +92,7 @@ class MQTTPublisher:
         except Exception as exc:  # noqa: BLE001
             log.warning("MQTT connect failed (%s) — will retry automatically", exc)
             return
-        # paho 1.6.x loop_start() / loop_forever() both trigger a reconnect
-        # storm (a new CONNECT every second while already connected). Drive the
-        # paho network loop from GLib's main loop via a 100 ms timeout instead —
-        # single-threaded, no auto-reconnect race.
+        # loop_start()/loop_forever() cause a reconnect storm; drive from GLib instead.
         GLib.timeout_add(100, self._loop_tick)
 
     def _loop_tick(self) -> bool:
@@ -210,14 +180,8 @@ def _capture_event(evt, rect, frame_bgr, lines, cfg, store, stream_name, track_i
 
 
 def _capture_face_event(box, frame_bgr, cfg, store, stream_name, track_id):
-    """Store a CLEAN person crop (no overlays) for backend demographics.
-
-    ``box`` is a ``(left, top, width, height)`` tuple in muxer pixels. Saved
-    under a ``<stream>/faces`` sub-ring-buffer so it gets its own bounded
-    rotation and is served from the shared /captures volume; the backend's
-    demographics worker reads it, runs face detect + age/gender/emotion, deduped
-    per (stream, track). Returns the relpath (``<stream>/faces/<file>``) or None.
-    """
+    """Store a clean (no overlays) person crop under <stream>/faces for the
+    backend demographics worker. Returns relpath or None."""
     if frame_bgr is None:
         return None
     import cv2  # lazy — edge container only
@@ -253,16 +217,9 @@ def make_analytics_probe(
     capture_streams: "set | None" = None,
     thresholds: "dict | None" = None,
 ):
-    """Factory → BUFFER pad-probe callback attached to the batched buffer.
-
-    ``heatmaps`` is one accumulator per source — a single global grid would
-    overlay the densities of unrelated scenes into meaningless noise.
-
-    ``thresholds`` is a mutable {class_name: min_confidence} dict (e.g.
-    {"person": 0.45}). Objects below their class threshold are removed from the
-    frame meta so the drawn OSD box, counting and heatmap all agree. The dict is
-    mutated in place by the hot-reload poller, so threshold changes apply live.
-    """
+    """Factory → BUFFER pad-probe callback. ``heatmaps`` is one accumulator per
+    source (never global). ``thresholds`` is mutated in place by the hot-reload
+    poller so per-class confidence changes apply live."""
 
     _names: List[str] = list(stream_names or [])
     _thresholds = thresholds if thresholds is not None else {}
@@ -308,10 +265,7 @@ def make_analytics_probe(
 
             n_frames += 1
             src_id = frame_meta.source_id
-            # rect_params live in the MUXER output space (nvstreammux scales
-            # every source to muxer_w×muxer_h) — normalising by the original
-            # source resolution would misalign the lines for any camera whose
-            # native resolution differs from the muxer.
+            # rect_params live in muxer output space, not source resolution.
             frame_w = cfg.muxer_w
             frame_h = cfg.muxer_h
             heatmap = heatmaps.setdefault(
@@ -352,10 +306,7 @@ def make_analytics_probe(
                 l_next = l_obj.next
 
                 obj_class = CLASS_NAMES.get(obj.class_id, f"class{obj.class_id}")
-                # Live per-class confidence gate (hot-reloaded). Drop the object
-                # from the frame entirely so the OSD box, counting and heatmap
-                # agree. A negative confidence marks a shadow-tracked object (no
-                # detection this frame) — keep it so tracks survive occlusions.
+                # Live per-class confidence gate; negative confidence = shadow track, keep it.
                 thr = _thresholds.get(obj_class, 0.0)
                 if thr > 0.0 and 0.0 <= obj.confidence < thr:
                     pyds.nvds_remove_obj_meta_from_frame(frame_meta, obj)
@@ -370,12 +321,9 @@ def make_analytics_probe(
                 norm_y = min(1.0, max(0.0, cy / frame_h))
                 track_id = obj.object_id
 
-                # Static-object suppression: drop persistent fixed-object false
-                # positives (signs, standees) that the confidence gate can't —
-                # they sit above any sane threshold or survive as shadow tracks.
-                # Removing from the frame meta hides the OSD box and keeps them
-                # out of heatmap/counting/face-capture; a fixed object never
-                # crosses a line so counts are unaffected.
+                # Drop persistent fixed-object false positives (signs, standees)
+                # the confidence gate can't catch — never crosses a line so
+                # counts are unaffected.
                 if suppressor is not None and suppressor.update(src_id, track_id, norm_x, norm_y):
                     pyds.nvds_remove_obj_meta_from_frame(frame_meta, obj)
                     n_objects -= 1
@@ -426,13 +374,8 @@ def make_analytics_probe(
 
                 l_obj = l_next
 
-            # ── Demographics harvest ───────────────────────────────────────────
-            # If this frame was already mapped to BGR (a crossing produced a proof
-            # image above), sample the largest un-sampled people in view — not just
-            # whoever crossed. Each crop goes out on <prefix>/face; the backend
-            # dedups per (stream, track) and only keeps tracks that yield a face,
-            # so re-sending a track that never produced one is harmless. Zero extra
-            # surface maps: we reuse the proof frame.
+            # Demographics harvest: if frame already mapped to BGR, sample largest
+            # un-sampled people and publish on <prefix>/face; backend dedups per track.
             if (frame_persons and not capture_off["v"]
                     and frame_cache["bgr"] is not None
                     and stream_name in _capture_streams):
@@ -455,11 +398,8 @@ def make_analytics_probe(
                         qos=1,
                     )
 
-            # NOTE: counting lines + IN/OUT tallies are drawn by the frontend as
-            # a crisp SVG overlay (components/LineOverlay.jsx). We deliberately do
-            # NOT also burn them into the video here — two overlapping renders of
-            # the same line looked like a ghost/duplicate. nvdsosd still draws the
-            # detection bounding boxes.
+            # Counting lines + IN/OUT tallies are drawn by the frontend (SVG
+            # overlay), not burned in here — nvdsosd only draws detection boxes.
 
             try:
                 l_frame = l_frame.next
@@ -653,12 +593,8 @@ def _build_egress_branch(
         raise RuntimeError(f"demux.src_{index} → q-out-{index} link failed")
     _link(q, conv, osd)
 
-    # Queue between OSD and encoder — isolates the RTSP egress chain from the
-    # analytics path so encoder backpressure can't stall the probe. A slightly
-    # deeper buffer (limited by count only) absorbs transient encode bursts so
-    # motion stays smooth instead of dropping frames (which looks like the
-    # bounding box lagging the object). leaky=2 still drops the OLDEST frame if
-    # it ever truly backs up, so latency can't grow unbounded.
+    # Isolates RTSP egress from the analytics path so encoder backpressure can't
+    # stall the probe; leaky=2 drops the oldest frame if it ever backs up.
     q_enc = _elem(pipeline, "queue", f"q-enc-{index}")
     q_enc.set_property("max-size-buffers", 12)
     q_enc.set_property("max-size-time", 0)
@@ -670,10 +606,7 @@ def _build_egress_branch(
     encoder = _elem(pipeline, "nvv4l2h264enc", f"h264-enc-{index}")
     encoder.set_property("bitrate", cfg.enc_bitrate)
     encoder.set_property("iframeinterval", 30)    # keyframe every ~1 s at 30 fps
-    # idrinterval=30 forces a real IDR with every keyframe: HLS/WebRTC clients
-    # joining mid-stream decode immediately instead of showing grey corruption
-    # until the next IDR arrives.  (SPS/PPS repetition is handled by
-    # rtph264pay config-interval=-1 — dGPU nvv4l2h264enc has no insert-sps-pps.)
+    # Real IDR every keyframe so late-joining clients decode immediately.
     encoder.set_property("idrinterval", 30)
     encoder.set_property("maxbitrate", cfg.enc_bitrate * 2)
     # tuning-info-id=3: low-latency preset (dGPU)
@@ -910,12 +843,8 @@ def _thresholds_from_settings(settings: dict) -> Dict[str, float]:
 
 
 def _fetch_cameras_from_backend(backend_url: str) -> list:
-    """Fetch enabled cameras from backend /api/cameras/active.
-
-    Raises on failure — callers decide whether that is fatal (startup) or
-    recoverable (the hot-reload poll, which must survive backend restarts;
-    sys.exit inside a GLib callback segfaults the process).
-    """
+    """Fetch enabled cameras from backend /api/cameras/active. Raises on
+    failure — never sys.exit here, it segfaults inside a GLib callback."""
     url = f"{backend_url.rstrip('/')}/api/cameras/active"
     with urllib.request.urlopen(url, timeout=10) as resp:
         cameras = json.loads(resp.read())
@@ -926,6 +855,13 @@ def _fetch_cameras_from_backend(backend_url: str) -> list:
 def main() -> None:
     args = _build_parser().parse_args()
     cfg = AppConfig.from_env()
+
+    # Optional overrides for the line-crossing tolerance, applied before any
+    # VirtualLine is constructed below (class attributes, shared by every line).
+    if cfg.line_endpoint_slack is not None:
+        VirtualLine.ENDPOINT_SLACK = cfg.line_endpoint_slack
+    if cfg.line_endpoint_slack_abs is not None:
+        VirtualLine.ENDPOINT_SLACK_ABS = cfg.line_endpoint_slack_abs
 
     Gst.init(None)
     log.info("GStreamer initialised (%s)", Gst.version_string())
@@ -948,8 +884,7 @@ def main() -> None:
         args.source = [c["uri"] for c in cameras_data]
         args.stream_name = [c["name"] for c in cameras_data]
 
-        # Pipeline settings (model + thresholds). Non-fatal: fall back to the
-        # --model arg and default thresholds if the backend has none yet.
+        # Non-fatal: fall back to --model arg + default thresholds if backend has none yet.
         try:
             settings = _fetch_settings_from_backend(cfg.backend_url)
             if settings.get("model") in PGIE_CONFIGS:
@@ -966,14 +901,15 @@ def main() -> None:
 
     stream_names = _resolve_stream_names(getattr(args, "stream_name", None), len(args.source))
     heatmaps: Dict[int, HeatmapAccumulator] = {}
+    band_kwargs = {"band": cfg.crossing_band} if cfg.crossing_band is not None else {}
     if args.from_backend:
         initial_map = _build_lines_by_source(cameras_data, stream_names)
         crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map,
-                                       cooldown_s=cfg.crossing_cooldown_s)
+                                       cooldown_s=cfg.crossing_cooldown_s, **band_kwargs)
     else:
         lines = load_lines(args.lines)
         crossing = LineCrossingTracker(lines, max_state=cfg.max_track_state,
-                                       cooldown_s=cfg.crossing_cooldown_s)
+                                       cooldown_s=cfg.crossing_cooldown_s, **band_kwargs)
     registry = TrackRegistry(grace_frames=cfg.evict_grace_frames)
     stats = StatsCollector(interval_s=cfg.stats_interval_s)
     suppressor = (
@@ -1060,9 +996,7 @@ def main() -> None:
                     crossing.set_lines(new_map)
                     _last_lines_hash["h"] = h
                     log.info("Lines hot-reloaded: %s", {k: [l.line_id for l in v] for k, v in new_map.items()})
-                # Per-camera capture toggle hot-reload (mutate the set in place so
-                # the probe closure sees it). Adding the converter for a camera
-                # that started with capture off still needs a restart.
+                # Capture toggle hot-reload; a camera that started with capture off still needs a restart.
                 new_cap = {c["name"] for c in cameras_data if c.get("capture", True)}
                 if new_cap != capture_streams:
                     capture_streams.clear()

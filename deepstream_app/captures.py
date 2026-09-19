@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
-"""
-Crossing snapshot capture — proof images for each counted line crossing.
-
-When the analytics probe confirms a crossing, ``annotate_crossing`` crops the
-region around the object, draws the bounding box + the counting line + an
-IN/OUT label, and ``CaptureStore`` writes it to the shared ``/captures`` volume
-with a bounded ring-buffer per camera so the disk never fills.
-
-``CaptureStore`` is free of OpenCV/pyds so it can be unit-tested; the drawing
-function imports cv2 lazily (only the edge container needs it).
-"""
+"""Proof-image capture for counted crossings: annotate_crossing crops+draws
+the box/line/IN-OUT label; CaptureStore writes it to a per-camera ring buffer
+on the shared /captures volume."""
 
 from __future__ import annotations
 
@@ -37,11 +29,7 @@ def annotate_crossing(
     label: str,
     pad_frac: float = 0.6,
 ):
-    """Crop around the object and draw the bbox, the crossed line and a label.
-
-    All coordinates are in pixels of ``frame_bgr`` (the muxer-resolution frame).
-    Returns an annotated BGR crop (numpy array) ready for ``cv2.imencode``.
-    """
+    """Crop around the object and draw bbox + crossed line + label; pixel coords."""
     import cv2  # lazy — only the edge container has OpenCV
     import numpy as np
 
@@ -79,13 +67,7 @@ def crop_person(
     bbox_xywh: Tuple[float, float, float, float],
     pad_frac: float = 0.15,
 ):
-    """Return a clean (un-annotated) crop around the object bbox for demographics.
-
-    Unlike ``annotate_crossing`` this draws nothing on the crop — the downstream
-    face detector needs pixels free of overlaid lines/boxes. A small padding is
-    added so the head (and hence the face) is not clipped at the bbox edge.
-    Coordinates are in pixels of ``frame_bgr`` (the muxer-resolution frame).
-    """
+    """Clean (un-annotated) crop around the object bbox, for demographics."""
     import numpy as np  # lazy — only the edge container has numpy
 
     h, w = frame_bgr.shape[:2]

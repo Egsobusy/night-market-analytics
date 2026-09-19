@@ -1,9 +1,4 @@
-"""
-Weather API — current weather and the recorded interval history.
-
-Records are written automatically by the Open-Meteo poller (backend/weather.py).
-The current weather is the single row with end_time IS NULL.
-"""
+"""Current weather + interval history; records written by weather.py's poller."""
 
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional

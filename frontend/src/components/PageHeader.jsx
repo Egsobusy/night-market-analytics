@@ -1,7 +1,4 @@
-/**
- * PageHeader — consistent page title block used across all pages.
- * `actions` renders right-aligned (filters, buttons, stats).
- */
+// Shared page title block; `actions` renders right-aligned.
 export default function PageHeader({ title, subtitle, actions }) {
   return (
     <header style={s.wrap}>

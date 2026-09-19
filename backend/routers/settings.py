@@ -1,10 +1,5 @@
-"""
-Pipeline settings — detector model + per-class confidence thresholds.
-
-A single row (id=1) the edge polls every few seconds. Thresholds are applied
-live in the analytics probe; a model change triggers an automatic pipeline
-reload on the edge (a TensorRT engine cannot be hot-swapped).
-"""
+"""Pipeline settings (model + per-class thresholds), single row (id=1),
+polled by the edge; a model change triggers a pipeline reload there."""
 
 from datetime import datetime, timezone
 

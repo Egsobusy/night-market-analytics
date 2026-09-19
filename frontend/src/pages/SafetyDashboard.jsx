@@ -3,6 +3,7 @@ import { fetchCameras, fetchCameraLines, fetchHeatmap } from "../api/http";
 import LineOverlay from "../components/LineOverlay";
 import PageHeader from "../components/PageHeader";
 import WeatherBadge from "../components/WeatherBadge";
+import StreamPlayer from "../components/StreamPlayer";
 
 function lerp(t, stops) {
   t = Math.max(0, Math.min(1, t));
@@ -56,7 +57,9 @@ function normCeiling(grid) {
 // read as soft blobs. Gamma < 1 lifts mid/low density so it's actually visible.
 const GAMMA = 0.5;
 
-function drawHeatmap(canvas, grid, rows, cols) {
+// maxAlpha caps peak-cell opacity — lower over the live camera feed so the
+// scene stays visible underneath.
+function drawHeatmap(canvas, grid, rows, cols, maxAlpha = 0.95) {
   if (!canvas) return;
   const ctx = canvas.getContext("2d");
   const W = canvas.width, H = canvas.height;
@@ -69,6 +72,7 @@ function drawHeatmap(canvas, grid, rows, cols) {
   off.width = cols; off.height = rows;
   const octx = off.getContext("2d");
   const img = octx.createImageData(cols, rows);
+  const alphaScale = maxAlpha / 0.95;   // same 0.4→0.95 curve, uniformly scaled
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const raw = grid[r]?.[c] ?? 0;
@@ -78,7 +82,7 @@ function drawHeatmap(canvas, grid, rows, cols) {
       const intensity = Math.pow(t, GAMMA);          // lift lows
       const [R, G, B] = lerp(intensity, COLORMAP);
       img.data[i] = R; img.data[i + 1] = G; img.data[i + 2] = B;
-      img.data[i + 3] = Math.round(Math.min(0.95, 0.4 + 0.55 * intensity) * 255);
+      img.data[i + 3] = Math.round(Math.min(maxAlpha, (0.4 + 0.55 * intensity) * alphaScale) * 255);
     }
   }
   octx.putImageData(img, 0, 0);
@@ -117,13 +121,12 @@ function Stat({ label, value }) {
   );
 }
 
-/**
- * Historical crowd-density heatmap. A static, traditional heatmap aggregated
- * from persisted per-minute grids — selectable by camera, time range and
- * weather. Per camera (never a global grid).
- */
+// Historical per-camera density heatmap, aggregated from persisted per-minute grids.
+const OVERLAY_MAX_ALPHA = 0.8;   // cap when drawn over the live camera feed
+
 export default function SafetyDashboard() {
   const canvasRef = useRef(null);
+  const gridRef   = useRef({ grid: null, rows: 0, cols: 0 });   // last-fetched grid, for redraw on opacity/camera toggle
   const [cameras, setCameras]   = useState([]);
   const [camLines, setCamLines] = useState({});
   const [selCam, setSelCam]     = useState("");
@@ -133,6 +136,8 @@ export default function SafetyDashboard() {
   const [weather, setWeather]   = useState("");
   const [stats, setStats]       = useState({ peak: 0, total: 0, samples: 0 });
   const [loading, setLoading]   = useState(false);
+  const [showCamera, setShowCamera] = useState(true);   // overlay heatmap on the live feed vs. a plain background
+  const [heatOpacity, setHeatOpacity] = useState(1);     // 0.4–1 slider, scales OVERLAY_MAX_ALPHA
 
   useEffect(() => {
     fetchCameras().then(r => {
@@ -145,6 +150,18 @@ export default function SafetyDashboard() {
       });
     }).catch(() => {});
   }, []);
+
+  // Repaint the last-fetched grid — kept in a ref so changing the camera-overlay
+  // toggle or opacity slider redraws in place instead of refetching from the API.
+  const redrawRef = useRef(() => {});
+  useEffect(() => {
+    redrawRef.current = () => {
+      const { grid, rows, cols } = gridRef.current;
+      const maxAlpha = (showCamera ? OVERLAY_MAX_ALPHA : 0.95) * heatOpacity;
+      drawHeatmap(canvasRef.current, grid, rows, cols, maxAlpha);
+    };
+    redrawRef.current();
+  }, [showCamera, heatOpacity]);
 
   const load = useCallback(() => {
     if (!selCam) return;
@@ -161,13 +178,15 @@ export default function SafetyDashboard() {
     fetchHeatmap(params)
       .then(r => {
         const { rows, cols, grid, max, samples } = r.data;
-        drawHeatmap(canvasRef.current, grid, rows, cols);
+        gridRef.current = { grid, rows, cols };
+        redrawRef.current();
         let total = 0;
         for (const row of grid) for (const v of row) total += v;
         setStats({ peak: Math.round(max), total: Math.round(total), samples });
       })
       .catch(() => {
-        drawHeatmap(canvasRef.current, null, 0, 0);
+        gridRef.current = { grid: null, rows: 0, cols: 0 };
+        redrawRef.current();
         setStats({ peak: 0, total: 0, samples: 0 });
       })
       .finally(() => setLoading(false));
@@ -224,6 +243,26 @@ export default function SafetyDashboard() {
           {WEATHERS.map(w => <option key={w || "all"} value={w}>{w || "All"}</option>)}
         </select>
 
+        <button
+          style={{ ...styles.pill, marginLeft: 12, ...(showCamera ? styles.pillActive : {}) }}
+          onClick={() => setShowCamera(v => !v)}
+          title="Overlay the heatmap on the live camera feed instead of a plain background"
+        >
+          🎥 {showCamera ? "Camera on" : "Camera off"}
+        </button>
+        {showCamera && (
+          <>
+            <span style={{ ...styles.lbl, marginLeft: 8 }}>Heat</span>
+            <input
+              type="range" min="0.4" max="1" step="0.05"
+              value={heatOpacity}
+              onChange={e => setHeatOpacity(Number(e.target.value))}
+              style={styles.slider}
+              title="Heatmap opacity — lower to see more of the camera through it"
+            />
+          </>
+        )}
+
         <div style={{ flex: 1 }} />
         <span style={styles.samples}>
           {loading ? "loading…" : `${stats.samples} bucket${stats.samples === 1 ? "" : "s"}`}
@@ -232,6 +271,15 @@ export default function SafetyDashboard() {
 
       <div style={styles.canvasWrap}>
         <div style={{ position: "relative", width: "100%", height: "100%", background: "var(--bg-surface)" }}>
+          {showCamera && selCam && (
+            <StreamPlayer
+              key={selCam}
+              name={selCam}
+              sourceType={cameras.find(c => c.name === selCam)?.type}
+              style={{ position: "absolute", inset: 0, width: "100%", height: "100%", zIndex: 0 }}
+              objectFit="fill"
+            />
+          )}
           <canvas
             ref={canvasRef}
             width={1280}
@@ -259,6 +307,7 @@ const styles = {
   },
   pillActive: { background: "var(--accent-soft)", border: "1px solid var(--accent)", color: "var(--text-pri)", fontWeight: 600 },
   select: { background: "var(--bg-base)", border: "1px solid var(--border)", borderRadius: 6, padding: "5px 8px", color: "var(--text-pri)", fontSize: 12 },
+  slider: { width: 90, accentColor: "var(--accent)" },
   samples: { fontSize: 11, color: "var(--text-muted)" },
   canvasWrap: {
     flex: 1, minHeight: 0, aspectRatio: "1920/1088", maxWidth: "100%", margin: "0 auto", width: "100%",

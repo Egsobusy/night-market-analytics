@@ -1,11 +1,5 @@
-"""
-Weather recorder — polls Open-Meteo (free, no API key) and logs the current
-weather as time intervals in ``weather_records``.
-
-The current weather is the single row with ``end_time IS NULL``. When the
-category changes we close that interval (end_time = now) and open a new one, so
-any timestamped analytics can later be filtered by "which weather held then".
-"""
+"""Polls Open-Meteo and logs weather as time intervals in weather_records
+(current row has end_time IS NULL)."""
 
 import asyncio
 import logging

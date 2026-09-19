@@ -1,16 +1,6 @@
 #!/usr/bin/env python3
-"""
-Night Market Analytics — edge pipeline configuration
-====================================================
-A single, env-driven config object replacing the module-level constants that
-used to be scattered through ``main.py``.  Env-based (not YAML) on purpose:
-docker-compose already injects ``MQTT_BROKER_HOST`` etc. as environment
-variables, so this keeps one configuration mechanism and adds no new
-dependency to the DeepStream container.
-
-Every field has a sensible default, so the app runs with zero configuration
-for local file testing and is fully overridable for deployment.
-"""
+"""Env-driven AppConfig for the edge pipeline — matches docker-compose's
+existing env-var injection, no new config mechanism."""
 
 from __future__ import annotations
 
@@ -32,6 +22,16 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+def _env_optional_float(name: str, default: float | None) -> float | None:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class AppConfig:
     # ── Messaging ──────────────────────────────────────────────────────────
@@ -41,9 +41,7 @@ class AppConfig:
     topic_prefix: str = "night-market"
 
     # ── Muxer / network input geometry ─────────────────────────────────────
-    # Heatmap + crossing normalisation are resolution-independent, but the
-    # muxer output size is fixed here and shared with the backend consumer so
-    # both sides agree on the coordinate space (kills the old magic 1920/1088).
+    # Shared with the backend consumer so both sides agree on the coordinate space.
     muxer_w: int = 1920
     muxer_h: int = 1088  # nearest stride-32 multiple ≥ 1080
 
@@ -53,24 +51,20 @@ class AppConfig:
     heatmap_interval: int = 30  # publish every N frames (~1 s @ 30 fps)
 
     # ── Tracking / eviction (Phase 1) ──────────────────────────────────────
-    # Evict a track's crossing state only after it has been unseen this many
-    # frames — must exceed the tracker's shadow-tracking age so brief
-    # occlusions do not wipe mid-crossing sign history.
-    evict_grace_frames: int = 45
+    evict_grace_frames: int = 45  # unseen frames before eviction; exceeds tracker shadow age
     max_track_state: int = 5000
     sweep_interval: int = 15  # run the eviction sweep every N frames
-    # Per-(track, line) debounce: a repeat crossing of the same track on the same
-    # line within this many seconds of the last counted one is suppressed, so a
-    # person stepping back and forth across the line counts once, not many times.
-    crossing_cooldown_s: float = 2.0
+    crossing_cooldown_s: float = 5.0  # debounce window for repeat crossings, same track/line
+    # Hysteresis band override — see LineCrossingTracker.DEFAULT_BAND. None = default.
+    crossing_band: float | None = None
+    # Endpoint-tolerance overrides — see VirtualLine.ENDPOINT_SLACK(_ABS). None = default.
+    line_endpoint_slack: float | None = None
+    line_endpoint_slack_abs: float | None = None
 
     # ── Encoder / RTSP egress ──────────────────────────────────────────────
     enc_bitrate: int = 6_000_000
 
     # ── Live RTSP ingest (nvurisrcbin) ─────────────────────────────────────
-    # latency = jitterbuffer ms; reconnect_interval = seconds of silence before
-    # nvurisrcbin forces a reconnect (handles silent TCP stalls); rtp_protocol
-    # "tcp" is robust on lossy networks, "udp" is lower latency.
     rtsp_latency_ms: int = 200
     rtsp_reconnect_interval_s: int = 8
     rtp_protocol: str = "tcp"   # "tcp" | "udp"
@@ -91,12 +85,6 @@ class AppConfig:
     # Save a clean person crop per crossing (under <stream>/faces) for the
     # backend demographics worker. Follows the same per-camera capture toggle.
     capture_faces: bool = True
-    # Demographics yield: on a frame already mapped to BGR (because a crossing
-    # produced a proof image), harvest face crops for the K largest *un-sampled*
-    # people in view — not just the one that crossed — and publish them on
-    # ``<prefix>/face``. People near a crosser get analysed even if they never
-    # crossed, lifting the sample count at ~no extra cost (the frame is already
-    # mapped). ``face_min_width_px`` skips hopeless tiny far crops.
     face_harvest_per_frame: int = 3
     face_min_width_px: int = 40
 
@@ -121,6 +109,9 @@ class AppConfig:
             max_track_state=_env_int("NM_MAX_TRACK_STATE", cls.max_track_state),
             sweep_interval=_env_int("NM_SWEEP_INTERVAL", cls.sweep_interval),
             crossing_cooldown_s=_env_float("NM_CROSSING_COOLDOWN", cls.crossing_cooldown_s),
+            crossing_band=_env_optional_float("NM_CROSSING_BAND", cls.crossing_band),
+            line_endpoint_slack=_env_optional_float("NM_LINE_ENDPOINT_SLACK", cls.line_endpoint_slack),
+            line_endpoint_slack_abs=_env_optional_float("NM_LINE_ENDPOINT_SLACK_ABS", cls.line_endpoint_slack_abs),
             enc_bitrate=_env_int("NM_ENC_BITRATE", cls.enc_bitrate),
             rtsp_latency_ms=_env_int("NM_RTSP_LATENCY_MS", cls.rtsp_latency_ms),
             rtsp_reconnect_interval_s=_env_int("NM_RTSP_RECONNECT_INTERVAL_S", cls.rtsp_reconnect_interval_s),

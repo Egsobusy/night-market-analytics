@@ -16,10 +16,10 @@ Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Full stack verif
   per-line IN/OUT tallies are burned into the video by nvdsosd. Lines drawn in the UI
   hot-reload on the edge within 5 s (`--from-backend`).
 - **Crossing debounce**: `LineCrossingTracker` ignores a repeat crossing of the *same
-  track on the same line* within `NM_CROSSING_COOLDOWN` s (default 2.0) of the last
+  track on the same line* within `NM_CROSSING_COOLDOWN` s (default 5.0) of the last
   counted one — so a person stepping back and forth across a line counts once, not many
   times; a genuine enter-then-leave (minutes apart) is unaffected. Core default is 0
-  (policy-free / deterministic tests); the edge sets 2.0 via `AppConfig`.
+  (policy-free / deterministic tests); the edge sets 5.0 via `AppConfig`.
 - **Demo backfill (synthetic data)**: `backend/scripts/backfill_demo_data.sql` tops up
   low/missing days in `zone_counts` to a plausible level (weekends higher) for demo
   screenshots. Every inserted row is flagged `synthetic=TRUE` (new column, added in

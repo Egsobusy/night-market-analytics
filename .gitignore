@@ -44,3 +44,14 @@ captures/
 .claude/
 .slidework/
 night-market-thesis.zip
+
+# thesis / defense material — personal, not the software project
+*.pptx
+*.pptx.bak
+SOICT_DATN_Application_ENG_Template/
+docs/
+addcam.txt
+code.txt
+
+# local test video clips
+/data/

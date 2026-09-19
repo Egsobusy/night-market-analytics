@@ -1,25 +1,12 @@
-"""
-Async MQTT consumer — bridges Mosquitto → PostgreSQL + WebSocket.
-
-Topic routing
-─────────────
-  night-market/analytics      DeepStream nvmsgbroker per-object metadata
-                               → TrackingEvent (+ DemographicRecord) rows
-  night-market/events/{in,out} Line-crossing events (from the analytics probe)
-                               → ZoneCount rows + WS broadcast
-  night-market/heatmap        2-D density grid (from the analytics probe)
-                               → WS broadcast only (not persisted)
-
-Parsing is delegated to ``parsers.py`` (pure, unit-tested); this module only
-handles connection, dispatch, persistence and broadcast.
-"""
+"""Async MQTT consumer: Mosquitto → PostgreSQL + WebSocket. Parsing is
+delegated to parsers.py; this module handles connection, dispatch, persistence,
+broadcast for night-market/{analytics,events/in,events/out,heatmap}."""
 
 import asyncio
 import json
 import logging
 import os
 
-import asyncio
 from datetime import datetime, timedelta, timezone
 
 import aiomqtt
@@ -65,10 +52,7 @@ async def _prune_snapshots(stream_id: str) -> None:
         )
         await db.commit()
 
-# ── Heatmap persistence ──────────────────────────────────────────────────────
-# The edge publishes a windowed grid per camera ~1×/s. We sum those into a
-# per-stream accumulator and a flush task writes one row per camera per minute,
-# so the heatmap page can aggregate any time range without 1-row-per-second bloat.
+# Heatmap persistence: sum per-second grids into one row per camera per minute.
 HEATMAP_FLUSH_S = int(os.environ.get("NM_HEATMAP_FLUSH_S", "60"))
 HEATMAP_RETENTION_DAYS = int(os.environ.get("NM_HEATMAP_RETENTION_DAYS", "30"))
 _heatmap_accum: dict[str, dict] = {}   # stream_id → {"rows", "cols", "grid": [[float]]}

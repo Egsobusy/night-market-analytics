@@ -58,9 +58,7 @@ function fmt(dt) {
   return new Date(dt).toLocaleDateString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-// Format a Date as a *local* "YYYY-MM-DDTHH:mm" for a datetime-local input.
-// (toISOString() is UTC; the input mis-reads it as local and shifts the window
-// by the timezone offset, hiding recent rows — BI uses hours= so was unaffected.)
+// Local (not UTC) "YYYY-MM-DDTHH:mm" for a datetime-local input.
 const toLocalInput = (d) =>
   new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
