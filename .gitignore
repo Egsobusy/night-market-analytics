@@ -44,6 +44,7 @@ captures/
 .claude/
 .slidework/
 night-market-thesis.zip
+CLAUDE.md
 
 # thesis / defense material — personal, not the software project
 *.pptx
