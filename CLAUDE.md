@@ -12,9 +12,10 @@ Running on **Linux native + RTX 5070 Ti (Blackwell, SM 12.0)**. Full stack verif
   and shown in the UI. (Vehicle counts are sparse/noisy — they only appear by day and move
   fast — so treat them as a supplementary signal, not the primary metric.)
 - **Line crossing fixed**: counts only within the drawn segment (not the infinite line);
-  IN = crossing onto the right side of P1→P2 (green tick in UI + OSD marks the IN side);
-  per-line IN/OUT tallies are burned into the video by nvdsosd. Lines drawn in the UI
-  hot-reload on the edge within 5 s (`--from-backend`).
+  IN = crossing onto the right side of P1→P2 (green tick marks the IN side). Lines and
+  per-line IN/OUT tallies are drawn by the frontend (`LineOverlay.jsx`), not burned into
+  the video — nvdsosd only draws detection boxes. Lines drawn in the UI hot-reload on the
+  edge within 5 s (`--from-backend`).
 - **Crossing debounce**: `LineCrossingTracker` ignores a repeat crossing of the *same
   track on the same line* within `NM_CROSSING_COOLDOWN` s (default 5.0) of the last
   counted one — so a person stepping back and forth across a line counts once, not many
@@ -235,13 +236,13 @@ After `git clone`, three things are missing from the repo and must be built/copi
 - **Video Input**: Local MP4 files or Live RTSP Streams managed via MediaMTX.
 - **AI Processing (NVIDIA DeepStream Pipeline)**:
   - `nvstreammux`: Batching multiple video streams together.
-  - `nvinfer` (Primary GIE): Runs YOLO26/RT-DETR compiled as a TensorRT INT8/FP16 `.engine` for people detection.
-  - `nvmultiobjecttracker`: Low-level tracking using native **ByteTrack** (`libnvds_nvmultiobjecttracker.so`) or **NvDCF** dynamically via `--tracker [nvdcf|bytetrack]`.
-  - `nvinfer` (Secondary GIE): Secondary model for Age/Gender classification on detected pedestrian crops.
-  - `nvds_osd`: Draws bounding boxes, tracking IDs, user lines, and heatmaps on VRAM.
-  - Python pad-probe: Publishes analytics payloads (crossing events, heatmap, per-object) directly via paho-mqtt. nvmsgbroker is not used (strips NvDsBatchMeta on tee branches).
+  - `nvinfer` (Primary GIE): Runs YOLO26/RT-DETR compiled as a TensorRT FP16 `.engine` for person/car/motorcycle detection.
+  - `nvmultiobjecttracker`: Low-level tracking using native **ByteTrack** or **NvDCF** dynamically via `--tracker [nvdcf|bytetrack]`.
+  - `nvinfer` (Secondary GIE, optional): age/gender classifier on person crops — present in the pipeline (`sgie_config.txt`) but skipped unless an engine exists at `/app/models/sgie/model.engine`. Demographics currently runs off-GPU in the backend instead (InsightFace + HSEmotion, see below).
+  - `nvdsosd`: Draws detection boxes + tracking IDs only. Counting lines, tallies and heatmaps are rendered client-side by the frontend, not burned into the video.
+  - Python pad-probe: Publishes analytics payloads (crossing events, heatmap, face crops) directly via paho-mqtt. nvmsgbroker is not used (strips NvDsBatchMeta on tee branches).
 - **Backend (FastAPI)**: Receives MQTT events -> Saves to PostgreSQL -> Broadcasts via WebSockets.
-- **Frontend (ReactJS)**: Live Monitoring Dashboard (RTSP Stream), BI Dashboard (Charts), and Operations Dashboard (Dynamic Canvas Heatmap).
+- **Frontend (React)**: live camera view with SVG line/tally overlay, BI/analytics charts, historical heatmap, demographics, reports and admin pages.
 
 ## 2. Directory Structure
 - `deepstream_app/` : Batched DeepStream pipeline, split into testable modules:
@@ -249,9 +250,9 @@ After `git clone`, three things are missing from the repo and must be built/copi
   - `analytics.py` — **pyds-free** core (VirtualLine, LineCrossingTracker, TrackRegistry, HeatmapAccumulator, StatsCollector, load_lines). Unit-tested.
   - `config.py` — env-driven `AppConfig` (replaces module-level constants).
   - `tests/` — pytest for the analytics core (no GPU).
-  - Configs: `config_infer_primary.txt`, `sgie_config.txt`, `msgconv_config.txt`, `config_lines.json`, `tracker_configs/{config_tracker_bytetrack,config_tracker_nvdcf}.yml`.
-- `backend/` : FastAPI app, `models.py`, `parsers.py` (pure, tested), `mqtt_consumer.py`, `tests/`.
-- `frontend/` : ReactJS dashboards (LiveDashboard, BIDashboard, SafetyDashboard).
+  - Configs: `config_infer_primary.txt`, `config_infer_rtdetr.txt`, `sgie_config.txt`, `config_lines.json`, `tracker_configs/{config_tracker_bytetrack,config_tracker_nvdcf}.yml`.
+- `backend/` : FastAPI app, `models.py`, `parsers.py` (pure, tested), `mqtt_consumer.py`, `demographics.py`, `weather.py`, `routers/`, `tests/`.
+- `frontend/src/pages/` : Live, Analytics (BI), Safety (heatmap), Demographics, Reports, Comparison, Forecast, Cameras, LineEditor, Captures, Settings, Weather, Data, Login.
 - `dataset/` : Static test video (`walking.mp4`).
 
 ## 3. Core Automation Commands
@@ -265,8 +266,8 @@ After `git clone`, three things are missing from the repo and must be built/copi
 ## 4. Key invariants (do not regress)
 - Analytics logic stays pyds-free in `analytics.py` so it remains unit-testable.
 - Crossing direction convention: IN = onto the right side of P1→P2 (screen coords,
-  y down); the UI (LineOverlay, LineEditor) and the OSD draw the green normal tick from
-  the same `(-dy, dx)` formula — keep all three in sync.
+  y down); `LineOverlay.jsx` and `LineEditorPage.jsx` draw the green normal tick from the
+  same `(-dy, dx)` formula as `deepstream_app/analytics.py` — keep all three in sync.
 - Crossings count only when the movement segment intersects the **drawn segment**
   (`VirtualLine.crossing_param`), never the infinite line.
 - Heatmap grid is **windowed on the edge**: the probe calls `heatmap.reset()` after each publish so each MQTT message is a ~1 s delta. The backend sums those deltas per minute into `heatmap_snapshots`; the Heatmap page aggregates a chosen range from there (no longer the old realtime max+decay canvas).
