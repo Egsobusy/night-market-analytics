@@ -35,13 +35,19 @@ from gi.repository import GLib, Gst, GstRtspServer  # noqa: E402
 import pyds  # noqa: E402
 
 from analytics import (  # noqa: E402
+    DEFAULT_THRESHOLDS,
     HeatmapAccumulator,
     LineCrossingTracker,
     StaticTrackSuppressor,
     StatsCollector,
     TrackRegistry,
     VirtualLine,
+    build_lines_by_source,
+    capture_streams_from,
+    decide_object,
+    lines_hash,
     load_lines,
+    thresholds_from_settings,
 )
 from captures import CaptureStore, annotate_crossing, crop_person  # noqa: E402
 from config import AppConfig  # noqa: E402
@@ -306,49 +312,35 @@ def make_analytics_probe(
                 l_next = l_obj.next
 
                 obj_class = CLASS_NAMES.get(obj.class_id, f"class{obj.class_id}")
-                # Live per-class confidence gate; negative confidence = shadow track, keep it.
-                thr = _thresholds.get(obj_class, 0.0)
-                if thr > 0.0 and 0.0 <= obj.confidence < thr:
+                rect = obj.rect_params
+                track_id = obj.object_id
+
+                decision = decide_object(
+                    obj_class=obj_class, confidence=obj.confidence, track_id=track_id,
+                    source_id=src_id, stream_name=stream_name,
+                    rect_left=rect.left, rect_top=rect.top,
+                    rect_width=rect.width, rect_height=rect.height,
+                    frame_w=frame_w, frame_h=frame_h, batch_idx=batch_idx,
+                    thresholds=_thresholds, crossing=crossing, heatmap=heatmap,
+                    registry=registry, suppressor=suppressor,
+                    capture_faces=cfg.capture_faces, face_min_width_px=cfg.face_min_width_px,
+                    already_face_sampled=(src_id, track_id) in face_seen,
+                    publish_bbox=publish_heatmap,
+                )
+                if decision.drop:
                     pyds.nvds_remove_obj_meta_from_frame(frame_meta, obj)
                     l_obj = l_next
                     continue
 
                 n_objects += 1
-                rect = obj.rect_params
-                cx = rect.left + rect.width * 0.5
-                cy = rect.top + rect.height * 0.5
-                norm_x = min(1.0, max(0.0, cx / frame_w))
-                norm_y = min(1.0, max(0.0, cy / frame_h))
-                track_id = obj.object_id
-
-                # Drop persistent fixed-object false positives (signs, standees)
-                # the confidence gate can't catch — never crosses a line so
-                # counts are unaffected.
-                if suppressor is not None and suppressor.update(src_id, track_id, norm_x, norm_y):
-                    pyds.nvds_remove_obj_meta_from_frame(frame_meta, obj)
-                    n_objects -= 1
-                    l_obj = l_next
-                    continue
-
                 class_hist[obj_class] = class_hist.get(obj_class, 0) + 1
 
-                heatmap.update(norm_x, norm_y)
-                events = crossing.update(src_id, track_id, norm_x, norm_y, batch_idx, obj_class)
-                registry.mark_seen(src_id, track_id, batch_idx)
-
-                # Remember every un-sampled person in view; the largest are
-                # harvested for demographics after the loop (only if the frame
-                # gets mapped to BGR for a proof image, so it costs nothing).
-                if (cfg.capture_faces and obj_class == "person"
-                        and rect.width >= cfg.face_min_width_px
-                        and (src_id, track_id) not in face_seen):
-                    frame_persons.append((
-                        rect.width * rect.height, track_id,
-                        (rect.left, rect.top, rect.width, rect.height),
-                    ))
+                if decision.face_harvest_candidate:
+                    frame_persons.append(decision.face_harvest_candidate)
 
                 # Proof snapshot: capture this object's crop at the crossing frame
                 # (only for cameras with capture enabled).
+                events = decision.crossing_events
                 if (events and not capture_off["v"] and stream_name in _capture_streams
                         and capture_store.ready(stream_name)):
                     snap = _capture_event(
@@ -360,17 +352,8 @@ def make_analytics_probe(
                             e["snapshot"] = snap
                 crossing_events.extend(events)
 
-                if publish_heatmap:
-                    analytics_batch.append({
-                        "sensor_id": _name(src_id),
-                        "object_id": int(track_id),
-                        "bbox": {
-                            "topleftx": float(rect.left),
-                            "toplefty": float(rect.top),
-                            "bottomrightx": float(rect.left + rect.width),
-                            "bottomrighty": float(rect.top + rect.height),
-                        },
-                    })
+                if decision.analytics_entry:
+                    analytics_batch.append(decision.analytics_entry)
 
                 l_obj = l_next
 
@@ -809,37 +792,11 @@ def _build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _build_lines_by_source(cameras_data: list, stream_names: List[str]) -> Dict[int, list]:
-    """Build {source_index → [VirtualLine]} from /cameras/active payload."""
-    result: Dict[int, list] = {}
-    for i, name in enumerate(stream_names):
-        cam = next((c for c in cameras_data if c["name"] == name), None)
-        if cam:
-            result[i] = [
-                VirtualLine(l["line_id"], l["x1"], l["y1"], l["x2"], l["y2"])
-                for l in cam.get("lines", [])
-            ]
-    return result
-
-
-# Default per-class thresholds used when the backend is unreachable at startup.
-_DEFAULT_THRESHOLDS = {"person": 0.45, "car": 0.40, "motorcycle": 0.40}
-
-
 def _fetch_settings_from_backend(backend_url: str) -> dict:
     """Fetch the pipeline settings (model + per-class thresholds). Raises on failure."""
     url = f"{backend_url.rstrip('/')}/api/settings"
     with urllib.request.urlopen(url, timeout=10) as resp:
         return json.loads(resp.read())
-
-
-def _thresholds_from_settings(settings: dict) -> Dict[str, float]:
-    """Map the settings payload → {class_name: min_confidence}."""
-    return {
-        "person": float(settings.get("thr_person", _DEFAULT_THRESHOLDS["person"])),
-        "car": float(settings.get("thr_car", _DEFAULT_THRESHOLDS["car"])),
-        "motorcycle": float(settings.get("thr_motorcycle", _DEFAULT_THRESHOLDS["motorcycle"])),
-    }
 
 
 def _fetch_cameras_from_backend(backend_url: str) -> list:
@@ -886,11 +843,11 @@ def main() -> None:
             settings = _fetch_settings_from_backend(cfg.backend_url)
             if settings.get("model") in PGIE_CONFIGS:
                 args.model = settings["model"]
-            thresholds = _thresholds_from_settings(settings)
+            thresholds = thresholds_from_settings(settings)
         except Exception as exc:  # noqa: BLE001
             log.warning("Settings fetch failed (%s) — using model=%s, default thresholds",
                         exc, args.model)
-            thresholds = dict(_DEFAULT_THRESHOLDS)
+            thresholds = dict(DEFAULT_THRESHOLDS)
         log.info("Settings: model=%s thresholds=%s", args.model, thresholds)
     elif not args.source:
         log.error("Either --from-backend or at least one --source is required")
@@ -898,8 +855,10 @@ def main() -> None:
 
     stream_names = _resolve_stream_names(getattr(args, "stream_name", None), len(args.source))
     heatmaps: Dict[int, HeatmapAccumulator] = {}
+    last_lines_hash = {"h": None}
     if args.from_backend:
-        initial_map = _build_lines_by_source(cameras_data, stream_names)
+        initial_map = build_lines_by_source(cameras_data, stream_names)
+        last_lines_hash["h"] = lines_hash(initial_map)
         crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map,
                                        cooldown_s=cfg.crossing_cooldown_s, band=cfg.crossing_band)
     else:
@@ -918,11 +877,9 @@ def main() -> None:
 
     # Per-camera proof capture: only cameras with capture=true store snapshots.
     # In --source mode (no backend) every camera captures by default.
-    capture_streams: set = set()
-    if args.from_backend:
-        capture_streams = {c["name"] for c in cameras_data if c.get("capture", True)}
-    else:
-        capture_streams = set(stream_names)
+    capture_streams: set = (
+        capture_streams_from(cameras_data) if args.from_backend else set(stream_names)
+    )
 
     capture_store = None
     capture_active = cfg.capture_enabled and bool(capture_streams)
@@ -981,19 +938,18 @@ def main() -> None:
 
     # ── Hot-reload: poll /cameras/active for line changes every N seconds ───
     if args.from_backend:
-        _last_lines_hash: dict = {"h": None}
 
         def _poll_lines() -> bool:
             try:
                 cameras_data = _fetch_cameras_from_backend(cfg.backend_url)
-                new_map = _build_lines_by_source(cameras_data, stream_names)
-                h = str({k: [(l.line_id, l.p1, l.p2) for l in v] for k, v in new_map.items()})
-                if h != _last_lines_hash["h"]:
+                new_map = build_lines_by_source(cameras_data, stream_names)
+                h = lines_hash(new_map)
+                if h != last_lines_hash["h"]:
                     crossing.set_lines(new_map)
-                    _last_lines_hash["h"] = h
+                    last_lines_hash["h"] = h
                     log.info("Lines hot-reloaded: %s", {k: [l.line_id for l in v] for k, v in new_map.items()})
                 # Capture toggle hot-reload; a camera that started with capture off still needs a restart.
-                new_cap = {c["name"] for c in cameras_data if c.get("capture", True)}
+                new_cap = capture_streams_from(cameras_data)
                 if new_cap != capture_streams:
                     capture_streams.clear()
                     capture_streams.update(new_cap)
@@ -1003,7 +959,7 @@ def main() -> None:
                 # hot-swap a live TensorRT engine, so quit the loop cleanly and
                 # let run_edge.sh relaunch with the new model (re-read at startup).
                 settings = _fetch_settings_from_backend(cfg.backend_url)
-                new_thr = _thresholds_from_settings(settings)
+                new_thr = thresholds_from_settings(settings)
                 if new_thr != thresholds:
                     thresholds.clear()
                     thresholds.update(new_thr)
