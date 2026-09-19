@@ -55,6 +55,20 @@ def _weather_clause(weather: Optional[str], ts_col: str) -> str:
         )"""
 
 
+def _weather_lateral_join(ts_col: str) -> str:
+    """JOIN LATERAL resolving one effective weather_type per ``ts_col`` row
+    (same backfill-precedence rule as ``_weather_clause``)."""
+    return f"""
+        JOIN LATERAL (
+            SELECT wr.weather_type
+            FROM weather_records wr
+            WHERE {ts_col} >= wr.start_time
+              AND (wr.end_time IS NULL OR {ts_col} < wr.end_time)
+            ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
+            LIMIT 1
+        ) wr ON true"""
+
+
 # ── Traffic ───────────────────────────────────────────────────────────────────
 
 @router.get("/traffic/hourly", response_model=List[HourlyTraffic])
@@ -582,22 +596,13 @@ async def compare(
 
     if dimension == "weather":
         sf = "AND zc.stream_id = :stream_id" if stream_id else ""
-        # LATERAL picks one effective weather_type per timestamp (see _weather_clause);
-        # a plain JOIN could double-count a row across overlapping intervals.
         sql = f"""
             SELECT wr.weather_type AS grp,
                    COALESCE(SUM(zc.count) FILTER (WHERE zc.direction='in'),  0) AS ins,
                    COALESCE(SUM(zc.count) FILTER (WHERE zc.direction='out'), 0) AS outs,
                    COUNT(DISTINCT date_trunc('hour', zc.recorded_at))           AS active_hours
             FROM zone_counts zc
-            JOIN LATERAL (
-                SELECT wr.weather_type
-                FROM weather_records wr
-                WHERE zc.recorded_at >= wr.start_time
-                  AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
-                ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
-                LIMIT 1
-            ) wr ON true
+            {_weather_lateral_join("zc.recorded_at")}
             WHERE zc.recorded_at >= :start AND zc.recorded_at <= :end {sf}
             GROUP BY wr.weather_type
         """
@@ -659,14 +664,7 @@ async def weather_traffic(
                 COALESCE(SUM(zc.count) FILTER (WHERE zc.direction = 'out'), 0) AS outs,
                 COUNT(DISTINCT date_trunc('hour', zc.recorded_at))              AS active_hours
             FROM zone_counts zc
-            JOIN LATERAL (
-                SELECT wr.weather_type
-                FROM weather_records wr
-                WHERE zc.recorded_at >= wr.start_time
-                  AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
-                ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
-                LIMIT 1
-            ) wr ON true
+            {_weather_lateral_join("zc.recorded_at")}
             WHERE zc.recorded_at >= :start AND zc.recorded_at <= :end
             {stream_filter}
             GROUP BY wr.weather_type

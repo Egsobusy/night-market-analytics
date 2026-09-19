@@ -856,12 +856,9 @@ def main() -> None:
     args = _build_parser().parse_args()
     cfg = AppConfig.from_env()
 
-    # Optional overrides for the line-crossing tolerance, applied before any
-    # VirtualLine is constructed below (class attributes, shared by every line).
-    if cfg.line_endpoint_slack is not None:
-        VirtualLine.ENDPOINT_SLACK = cfg.line_endpoint_slack
-    if cfg.line_endpoint_slack_abs is not None:
-        VirtualLine.ENDPOINT_SLACK_ABS = cfg.line_endpoint_slack_abs
+    # Applied before any VirtualLine is constructed below (class attributes, shared by every line).
+    VirtualLine.ENDPOINT_SLACK = cfg.line_endpoint_slack
+    VirtualLine.ENDPOINT_SLACK_ABS = cfg.line_endpoint_slack_abs
 
     Gst.init(None)
     log.info("GStreamer initialised (%s)", Gst.version_string())
@@ -901,15 +898,14 @@ def main() -> None:
 
     stream_names = _resolve_stream_names(getattr(args, "stream_name", None), len(args.source))
     heatmaps: Dict[int, HeatmapAccumulator] = {}
-    band_kwargs = {"band": cfg.crossing_band} if cfg.crossing_band is not None else {}
     if args.from_backend:
         initial_map = _build_lines_by_source(cameras_data, stream_names)
         crossing = LineCrossingTracker(max_state=cfg.max_track_state, lines_by_source=initial_map,
-                                       cooldown_s=cfg.crossing_cooldown_s, **band_kwargs)
+                                       cooldown_s=cfg.crossing_cooldown_s, band=cfg.crossing_band)
     else:
         lines = load_lines(args.lines)
         crossing = LineCrossingTracker(lines, max_state=cfg.max_track_state,
-                                       cooldown_s=cfg.crossing_cooldown_s, **band_kwargs)
+                                       cooldown_s=cfg.crossing_cooldown_s, band=cfg.crossing_band)
     registry = TrackRegistry(grace_frames=cfg.evict_grace_frames)
     stats = StatsCollector(interval_s=cfg.stats_interval_s)
     suppressor = (
