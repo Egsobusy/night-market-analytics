@@ -49,7 +49,9 @@ CLAUDE.md
 # thesis / defense material — personal, not the software project
 *.pptx
 *.pptx.bak
-SOICT_DATN_Application_ENG_Template/
+SOICT_DATN_Application_ENG_Template/*
+!SOICT_DATN_Application_ENG_Template/Night_Market_Analytics_Defense_Academic.pptx
+!SOICT_DATN_Application_ENG_Template/main.pdf
 docs/
 addcam.txt
 code.txt
