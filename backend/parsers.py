@@ -1,15 +1,6 @@
-"""
-Pure parsing functions for inbound MQTT payloads.
-
-Kept free of any I/O (no MQTT, no DB, no ORM) so they can be unit-tested in
-isolation with sample payloads.  Each function returns a validated Pydantic
-``*Create`` schema; the consumer maps those to ORM rows.
-
-The old consumer normalised bbox centroids by hardcoded 1920/1088 literals,
-which silently broke if the muxer resolution changed.  Frame dimensions are now
-explicit parameters supplied by the caller from shared config (NM_MUXER_W/H),
-matching the edge ``AppConfig`` so both sides agree on the coordinate space.
-"""
+"""Pure parsing functions for inbound MQTT payloads (no I/O, unit-tested).
+Frame dimensions are caller-supplied (NM_MUXER_W/H) rather than hardcoded,
+matching the edge AppConfig."""
 
 from __future__ import annotations
 
@@ -30,13 +21,8 @@ def parse_analytics(
     frame_w: int,
     frame_h: int,
 ) -> Tuple[TrackingEventCreate, Optional[DemographicCreate]]:
-    """
-    Parse a DeepStream PAYLOAD_DEEPSTREAM_MINIMAL message into a tracking event
-    and (optionally) a demographic record.
-
-    Tolerates the two payload shapes nvmsgconv can emit (``object`` /
-    ``sensor`` nested vs flat ``sensorId``).
-    """
+    """Parse a DeepStream PAYLOAD_DEEPSTREAM_MINIMAL message into a tracking
+    event + optional demographic record; tolerates both nvmsgconv payload shapes."""
     obj = payload.get("object", {})
     sensor = _sensor_id(payload)
 

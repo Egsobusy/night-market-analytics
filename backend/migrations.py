@@ -1,13 +1,5 @@
-"""
-Lightweight idempotent schema migrations.
-
-``docker/postgres/init.sql`` only runs on a *fresh* database volume, so columns
-added after the first deploy never reach an already-running DB. This module runs
-a handful of ``IF NOT EXISTS`` DDL statements on every backend startup to bring
-an existing schema up to date. Each statement is safe to run repeatedly.
-
-Keep these additive and idempotent only — no destructive changes.
-"""
+"""Idempotent IF NOT EXISTS DDL run on every startup, since init.sql only runs
+on a fresh DB volume. Additive only — no destructive changes."""
 
 import logging
 

@@ -1,21 +1,7 @@
-"""
-Retroactively recalibrate old demographic_records.
-
-The demographics worker now applies a night-domain calibration (see
-``backend/demographics.py``) so new rows have a realistic age/emotion
-distribution. Rows written *before* the calibration kept the raw, biased labels
-(all 'adult', mostly 'negative'). This one-off script reprocesses every face crop
-still on disk through the *calibrated* analyzer and UPDATEs the matching
-``demographic_records`` row (matched by ``image_path``), so the real data agrees
-with the live pipeline. Rows whose crop has already rotated out of the ring buffer
-keep their old labels (nothing to reprocess).
-
-Synthetic rows are never touched (``WHERE NOT synthetic``).
-
-Run inside the backend container:
-    docker exec backend python3 backend/scripts/recalibrate_demographics.py
-    # (or copy to /tmp and run there)
-"""
+"""One-off: reprocess face crops still on disk through the calibrated analyzer
+and UPDATE matching demographic_records rows (pre-calibration rows had raw,
+biased labels). Synthetic rows untouched. Run inside the backend container:
+    docker exec backend python3 backend/scripts/recalibrate_demographics.py"""
 
 import asyncio
 import collections

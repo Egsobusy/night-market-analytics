@@ -37,6 +37,10 @@ webrtc: true
 webrtcAddress: :8889
 webrtcLocalUDPAddress: :8189
 webrtcAllowOrigins: ["*"]
+# ICE host candidate advertised to remote clients — required so a browser
+# connecting via Tailscale (or any address other than localhost/LAN) can
+# actually reach the UDP media path, not just the HTTP signalling endpoint.
+webrtcAdditionalHosts: ["100.108.19.85"]
 
 # ── SRT ───────────────────────────────────────────────────────────────────────
 srt: true

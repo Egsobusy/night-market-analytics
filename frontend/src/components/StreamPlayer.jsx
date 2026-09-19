@@ -1,15 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
 
-/**
- * StreamPlayer — plays a MediaMTX stream with the lowest latency available.
- *
- * Strategy:
- *   1. WebRTC (WHEP, port 8889) — sub-second latency, no segment loading errors.
- *   2. HLS (port 8888) fallback when WebRTC fails (e.g. blocked UDP).
- * Both paths retry automatically until the stream comes up, so a player opened
- * before the pipeline finishes TRT warmup recovers by itself.
- */
+// Plays a MediaMTX stream via WebRTC (WHEP), falling back to HLS; both retry until live.
 
 const WHEP_BASE = `http://${window.location.hostname}:8889`;
 const HLS_BASE  = `http://${window.location.hostname}:8888`;
@@ -42,9 +34,10 @@ async function startWhep(video, name, aborted) {
   return pc;
 }
 
-export default function StreamPlayer({ name, style, objectFit = "contain", overlay, onLive }) {
+export default function StreamPlayer({ name, style, objectFit = "contain", overlay, onLive, sourceType }) {
   const videoRef = useRef(null);
   const [state, setState] = useState("connecting"); // connecting | live-webrtc | live-hls
+  const [fps, setFps] = useState(null);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -118,6 +111,39 @@ export default function StreamPlayer({ name, style, objectFit = "contain", overl
   const live = state.startsWith("live");
   useEffect(() => { onLive?.(live); }, [live, onLive]);
 
+  // Measure the actual rendered frame rate off the decoded video element —
+  // reflects what's really arriving, not a config value.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !live || typeof video.requestVideoFrameCallback !== "function") {
+      setFps(null);
+      return;
+    }
+    let cancelled = false;
+    let handle = null;
+    let count = 0;
+    let windowStart = performance.now();
+
+    const tick = () => {
+      if (cancelled) return;
+      count += 1;
+      const elapsed = performance.now() - windowStart;
+      if (elapsed >= 1000) {
+        setFps(count / (elapsed / 1000));
+        count = 0;
+        windowStart = performance.now();
+      }
+      handle = video.requestVideoFrameCallback(tick);
+    };
+    handle = video.requestVideoFrameCallback(tick);
+
+    return () => {
+      cancelled = true;
+      if (handle != null) video.cancelVideoFrameCallback(handle);
+      setFps(null);
+    };
+  }, [live, name]);
+
   return (
     <div style={{ ...style, position: "relative", background: "#000", overflow: "hidden" }}>
       <video
@@ -138,10 +164,13 @@ export default function StreamPlayer({ name, style, objectFit = "contain", overl
         </div>
       )}
       {live && (
-        <span style={s.liveDot}>
-          <span style={s.livePulse} />
-          LIVE{state === "live-hls" ? " · HLS" : ""}
+        <span style={{ ...s.liveDot, color: sourceType === "file" ? "var(--success)" : "var(--danger)" }}>
+          {sourceType !== "file" && <span style={s.livePulse} />}
+          {sourceType === "file" ? "VIDEO" : "LIVE"}{state === "live-hls" ? " · HLS" : ""}
         </span>
+      )}
+      {live && fps != null && (
+        <span style={s.fpsBadge}>{fps.toFixed(0)} FPS</span>
       )}
     </div>
   );
@@ -161,4 +190,10 @@ const s = {
     zIndex: 2,
   },
   livePulse: { width: 6, height: 6, borderRadius: "50%", background: "var(--danger)", display: "inline-block" },
+  fpsBadge: {
+    position: "absolute", top: 30, right: 8,
+    background: "rgba(0,0,0,0.6)", borderRadius: 4, padding: "2px 6px",
+    fontSize: 10, fontWeight: 700, color: "var(--text-muted)", letterSpacing: "0.05em",
+    zIndex: 2,
+  },
 };

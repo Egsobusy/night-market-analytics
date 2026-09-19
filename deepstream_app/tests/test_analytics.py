@@ -110,6 +110,22 @@ def test_no_event_beyond_segment_endpoints():
     assert len(t.update(0, 3, 0.5, 0.7, frame_idx=2)) == 1
 
 
+def test_near_endpoint_crossing_still_counts():
+    """Crossing just past the segment's end must still count."""
+    short = VirtualLine("short", 0.4, 0.5, 0.6, 0.5)   # 20%-wide segment
+    t = LineCrossingTracker([short])
+    t.update(0, 1, 0.615, 0.3, frame_idx=1)  # just past P2 (x=0.6)
+    assert len(t.update(0, 1, 0.615, 0.7, frame_idx=2)) == 1
+
+
+def test_short_line_gets_absolute_endpoint_floor():
+    """Absolute endpoint-slack floor applies to very short lines."""
+    tiny = VirtualLine("tiny", 0.49, 0.5, 0.51, 0.5)   # 2%-wide segment
+    t = LineCrossingTracker([tiny])
+    t.update(0, 1, 0.525, 0.3, frame_idx=1)
+    assert len(t.update(0, 1, 0.525, 0.7, frame_idx=2)) == 1
+
+
 def test_crossing_param_inside_and_outside():
     assert CENTRE.crossing_param(0.5, 0.3, 0.5, 0.7) == pytest.approx(0.5)
     assert CENTRE.crossing_param(2.0, 0.3, 2.0, 0.7) is None    # beyond P2

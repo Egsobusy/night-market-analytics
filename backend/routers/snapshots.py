@@ -1,12 +1,5 @@
-"""
-Crossing snapshots — proof images of counted line crossings.
-
-The edge writes annotated JPEG crops to the shared /captures volume and emits
-the relative path on the crossing MQTT event; the consumer persists a row here.
-This router lists them (newest first, filterable) for the gallery, and deletes
-them (DB row + the image file on disk). Images are served as static files under
-/captures (see main.py).
-"""
+"""Crossing snapshot gallery: list (newest first, filterable) and delete
+(DB row + file) the proof JPEGs the edge writes to /captures."""
 
 import os
 from datetime import datetime

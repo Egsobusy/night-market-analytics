@@ -106,6 +106,7 @@ function CameraTile({ camera, counts, lines, lineCounts, onClick }) {
     >
       <StreamPlayer
         name={camera.name}
+        sourceType={camera.type}
         style={s.tileVideo}
         objectFit="fill"
         overlay={<><LineOverlay lines={lines} camId={camera.name} counts={lineCounts} /><ClockBadge /></>}
@@ -258,10 +259,7 @@ export default function LiveDashboard({ wsMsg }) {
   const totalIn  = Object.values(perCam).reduce((a, c) => a + c.in,  0);
   const totalOut = Object.values(perCam).reduce((a, c) => a + c.out, 0);
 
-  // Built as plain elements (not nested components) so that frequent re-renders
-  // from crossing events reconcile the header instead of remounting it — a fresh
-  // component type each render would unmount/remount WeatherBadge and the Clock,
-  // making the weather chip flicker on and off.
+  // Plain elements, not nested components — avoids remounting WeatherBadge/Clock on every render.
   const totals = (
     <div style={s.totalRow}>
       <KPI label="In today"  value={totalIn}             color="var(--success)" />
@@ -329,6 +327,7 @@ export default function LiveDashboard({ wsMsg }) {
         <div style={s.detailContent}>
           <StreamPlayer
             name={selected.name}
+            sourceType={selected.type}
             style={s.detailVideo}
             objectFit="fill"
             overlay={

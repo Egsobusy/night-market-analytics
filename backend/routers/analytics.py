@@ -39,18 +39,19 @@ def _window(
 def _weather_clause(weather: Optional[str], ts_col: str) -> str:
     """SQL fragment restricting ``ts_col`` rows to when ``weather`` held.
 
-    Returns "" when no weather filter is requested. The bind param is always
-    named :weather — callers merge {"weather": weather} into their params dict
-    (a None value is harmless when the fragment is empty).
+    Returns "" when no filter requested. Bind param is always :weather.
+    Backfill rows take precedence over real polled rows when both cover a
+    timestamp, so each timestamp resolves to exactly one weather type.
     """
     if not weather:
         return ""
     return f"""
-        AND EXISTS (
-            SELECT 1 FROM weather_records wr
-            WHERE wr.weather_type = :weather
-              AND {ts_col} >= wr.start_time
+        AND :weather = (
+            SELECT wr.weather_type FROM weather_records wr
+            WHERE {ts_col} >= wr.start_time
               AND (wr.end_time IS NULL OR {ts_col} < wr.end_time)
+            ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
+            LIMIT 1
         )"""
 
 
@@ -362,11 +363,8 @@ async def calendar_heatmap(
     weather: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    """IN crossings bucketed by local weekday (0=Sun … 6=Sat) × hour-of-day.
-
-    Returns a 7×24 matrix, ready to render as a calendar heatmap. Hour and
-    weekday are computed in ``LOCAL_TZ`` (data is stored UTC) so the peak lands
-    on the real evening, not a UTC-shifted hour."""
+    """7×24 matrix of IN crossings by local weekday × hour-of-day (converted
+    from stored UTC)."""
     t_start, t_end = _window(hours, start, end)
     stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     weather_filter = _weather_clause(weather, "recorded_at")
@@ -415,22 +413,13 @@ async def dwell_histogram(
     max_dwell: int = 1800,
     db: AsyncSession = Depends(get_session),
 ):
-    """Distribution of how long each tracked person stayed in view.
-
-    Dwell = (last − first) ``tracking_events`` timestamp per (stream, track).
-    Returns counts per duration bucket plus mean/median seconds — a real-pipeline
-    metric (tracking_events, not the synthetic crossing data).
-
-    ``max_dwell`` (default 1800 s = 30 min) caps the value: a track ID that
-    persists across pipeline restarts or sits on a static object would otherwise
-    span hours/days and ruin the mean. Genuine shopper dwell is seconds–minutes."""
+    """Distribution of how long each tracked person stayed in view (dwell =
+    last-first tracking_events timestamp per track). max_dwell caps stale/static
+    track IDs from ruining the mean."""
     t_start, t_end = _window(hours, start, end)
     stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     params = {"start": t_start, "end": t_end, "stream_id": stream_id, "max_dwell": max_dwell}
-    # One CTE of per-track dwell seconds, reused by both the histogram and the
-    # mean/median (kept as separate aggregates so the stats are over raw tracks,
-    # not over the collapsed buckets). The HAVING caps ID-reuse / static-object
-    # artifacts so the distribution reflects real shopper dwell.
+    # Per-track dwell seconds CTE, reused by histogram + mean/median.
     dwell_cte = f"""
         WITH d AS (
             SELECT EXTRACT(EPOCH FROM (MAX(event_time) - MIN(event_time))) AS secs
@@ -493,11 +482,8 @@ async def forecast(
     lookback_days: int = 60,
     db: AsyncSession = Depends(get_session),
 ):
-    """Predicted hourly IN curve for a weekday, as the historical mean per
-    (weekday, hour-of-day) with a ±1σ band — a seasonal-naïve baseline forecast.
-
-    ``weekday`` is 0=Sun … 6=Sat (defaults to today, local time). Hours are local
-    (``NM_TZ``)."""
+    """Predicted hourly IN curve for a weekday: historical mean per (weekday,
+    hour) ± 1σ, local time, defaults to today."""
     if weekday is None:
         # Today's weekday in local time. Postgres DOW: 0=Sun.
         wd_row = await db.execute(
@@ -588,27 +574,30 @@ async def compare(
     stream_id: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    """Compare footfall across the buckets of one dimension.
-
-    ``dimension`` ∈ weekday | dow | timeofday | weather. Each group reports total
-    IN/OUT, the number of active hours it covered, and IN **per active hour** so
-    groups of different duration compare fairly (a weekday count dwarfs a weekend
-    count simply because there are more weekdays — the per-hour rate corrects it)."""
+    """Compare footfall across buckets of one dimension (weekday|dow|timeofday|
+    weather); reports IN/OUT plus per-active-hour rate for fair comparison."""
     t_start, t_end = _window(hours, start, end)
     stream_filter = "AND stream_id = :stream_id" if stream_id else ""
     params = {"tz": LOCAL_TZ, "start": t_start, "end": t_end, "stream_id": stream_id}
 
     if dimension == "weather":
         sf = "AND zc.stream_id = :stream_id" if stream_id else ""
+        # LATERAL picks one effective weather_type per timestamp (see _weather_clause);
+        # a plain JOIN could double-count a row across overlapping intervals.
         sql = f"""
             SELECT wr.weather_type AS grp,
                    COALESCE(SUM(zc.count) FILTER (WHERE zc.direction='in'),  0) AS ins,
                    COALESCE(SUM(zc.count) FILTER (WHERE zc.direction='out'), 0) AS outs,
                    COUNT(DISTINCT date_trunc('hour', zc.recorded_at))           AS active_hours
             FROM zone_counts zc
-            JOIN weather_records wr
-              ON zc.recorded_at >= wr.start_time
-             AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
+            JOIN LATERAL (
+                SELECT wr.weather_type
+                FROM weather_records wr
+                WHERE zc.recorded_at >= wr.start_time
+                  AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
+                ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
+                LIMIT 1
+            ) wr ON true
             WHERE zc.recorded_at >= :start AND zc.recorded_at <= :end {sf}
             GROUP BY wr.weather_type
         """
@@ -670,9 +659,14 @@ async def weather_traffic(
                 COALESCE(SUM(zc.count) FILTER (WHERE zc.direction = 'out'), 0) AS outs,
                 COUNT(DISTINCT date_trunc('hour', zc.recorded_at))              AS active_hours
             FROM zone_counts zc
-            JOIN weather_records wr
-              ON zc.recorded_at >= wr.start_time
-             AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
+            JOIN LATERAL (
+                SELECT wr.weather_type
+                FROM weather_records wr
+                WHERE zc.recorded_at >= wr.start_time
+                  AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
+                ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
+                LIMIT 1
+            ) wr ON true
             WHERE zc.recorded_at >= :start AND zc.recorded_at <= :end
             {stream_filter}
             GROUP BY wr.weather_type

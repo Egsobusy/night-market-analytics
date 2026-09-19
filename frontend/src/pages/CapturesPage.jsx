@@ -19,10 +19,7 @@ function Pill({ active, onClick, children }) {
   );
 }
 
-/**
- * Proof gallery — annotated crops captured at the exact frame each crossing was
- * counted. New crossings arriving over the WebSocket prepend live.
- */
+// Proof gallery of annotated crossing crops; new ones prepend live over the WebSocket.
 export default function CapturesPage({ wsMsg }) {
   const [cameras, setCameras] = useState([]);
   const [shots, setShots]     = useState([]);

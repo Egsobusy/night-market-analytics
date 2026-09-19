@@ -1,11 +1,4 @@
-/**
- * LineOverlay — SVG overlay drawing the counting lines on top of a video.
- *
- * Direction convention (must match deepstream_app/analytics.py):
- *   a track crossing onto the RIGHT side of the directed line P1→P2
- *   (screen coordinates, y down) counts as IN; the other way is OUT.
- * The green tick at the midpoint points toward the IN side.
- */
+// SVG overlay for counting lines. IN = right side of P1→P2 — must match deepstream_app/analytics.py.
 export default function LineOverlay({ lines, camId, counts }) {
   if (!lines || lines.length === 0) return null;
   const uid = `arr-${camId}`;

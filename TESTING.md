@@ -4,7 +4,7 @@ Layers, cheapest first. Layers 1–2 need no GPU; Layer 1b needs Docker (real
 Mosquitto + Postgres) but no GPU; Layer 3 is the GPU video bring-up; Layer 4 is
 the live RTSP camera.
 
-> **Status:** Layers 1, 1b, 2 are automated and currently green (25 unit checks
+> **Status:** Layers 1, 1b, 2 are automated and currently green (44 unit checks
 > + 9 integration checks). Layers 3–4 require the DeepStream SDK + GPU and are
 > run on the deployment host.
 
@@ -23,6 +23,7 @@ python -m pytest deepstream_app/tests backend/tests -v
 | Suite | File | Covers |
 |-------|------|--------|
 | Edge analytics | `deepstream_app/tests/test_analytics.py` | line-crossing direction, no-double-count, on-line guard, **occlusion-tolerant eviction**, **windowed heatmap reset**, bounded state, stats |
+| Proof captures | `deepstream_app/tests/test_captures.py` | throttle, ring-buffer pruning, relative path storage |
 | Backend parsers | `backend/tests/test_parsers.py` | nested/flat sensor shapes, **resolution-independent centroid**, missing-field defaults, crossing in/out |
 
 These encode the Phase-1 correctness fixes — a regression here fails CI before
@@ -255,7 +256,7 @@ eviction). Confirm a mid-run disconnect self-recovers.
 
 | Layer | Status |
 |-------|--------|
-| 1 · Unit (analytics + parsers) | ✅ automated, green (25 checks) |
+| 1 · Unit (analytics + captures + parsers) | ✅ automated, green (44 checks) |
 | 1b · Backend integration (real MQTT+DB+WS) | ✅ automated, green (9 checks) |
 | 2 · Static syntax | ✅ green |
 | 3 · GPU video bring-up | ⚙️ manual on GPU host (smoke-test automatable) |

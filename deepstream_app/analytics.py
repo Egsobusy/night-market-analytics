@@ -1,27 +1,6 @@
 #!/usr/bin/env python3
-"""
-Night Market Analytics — pure-Python analytics core
-===================================================
-This module holds every piece of analytics logic that does **not** depend on
-GStreamer / DeepStream (`pyds`).  Keeping it import-free of `pyds` means the
-whole module can be unit-tested on a laptop with no GPU (see ``tests/``).
-
-Contents
---------
-  • VirtualLine          — directed line segment + side test (cross product)
-  • LineCrossingTracker  — emits IN/OUT events on sign flips, bounded memory
-  • TrackRegistry        — last-seen bookkeeping + occlusion-tolerant eviction
-  • HeatmapAccumulator   — per-window density grid (reset after each publish)
-  • StatsCollector       — periodic FPS / throughput stats for the eval chapter
-  • load_lines           — parse config_lines.json
-
-Design notes (thesis)
----------------------
-The probe in ``main.py`` is a thin adapter: it reads ``NvDsBatchMeta`` from the
-GPU buffer and calls into the classes here.  All correctness-sensitive logic
-(crossing direction, eviction grace, heatmap windowing) lives here so it can be
-reasoned about and tested deterministically.
-"""
+"""pyds-free analytics core (VirtualLine, LineCrossingTracker, TrackRegistry,
+HeatmapAccumulator, StatsCollector, load_lines) — unit-testable, no GPU needed."""
 
 from __future__ import annotations
 
@@ -44,34 +23,31 @@ TrackKey = Tuple[int, int]
 # =============================================================================
 
 class VirtualLine:
-    """
-    A directed line segment in normalised frame coordinates [0,1]×[0,1].
+    """Directed line segment in normalised [0,1]×[0,1] coords. Sign flip of the
+    cross product (P1→P2)×(P1→point) = crossing; IN = onto the right side of
+    P1→P2 (normal (-dy,dx), matches the UI arrow)."""
 
-    The sign of the 2-D cross product of (P1→P2) with (P1→point) tells us which
-    side of the line the point is on.  A change of sign between two consecutive
-    observations of the same track means the track crossed the (infinite) line;
-    ``crossing_param`` additionally checks that the crossing happened within the
-    drawn segment, so walking past an endpoint never counts.
+    __slots__ = ("line_id", "p1", "p2", "_len", "_slack_t")
 
-    Direction convention (screen coordinates, y grows downward):
-      sign goes − → +  ⇒  "in"   (track moves onto the RIGHT side of P1→P2)
-      sign goes + → −  ⇒  "out"  (track moves onto the LEFT  side of P1→P2)
+    # Endpoint tolerance as a fraction of segment length, so near-endpoint
+    # crossings aren't lost to float jitter.
+    ENDPOINT_SLACK = 0.12
 
-    "Right side of P1→P2" = the side the normal (-dy, dx) points to.  The UI
-    draws this normal as the IN arrow so the convention is visible to the user.
-    """
-
-    __slots__ = ("line_id", "p1", "p2", "_len")
-
-    # Tolerance beyond the segment endpoints (fraction of segment length) so a
-    # person crossing exactly at an endpoint is not lost to float jitter.
-    ENDPOINT_SLACK = 0.05
+    # Absolute floor for that tolerance (normalised frame units) — a short
+    # line has almost no slack in proportional terms otherwise.
+    ENDPOINT_SLACK_ABS = 0.02
 
     def __init__(self, line_id: str, x1: float, y1: float, x2: float, y2: float) -> None:
         self.line_id = line_id
         self.p1 = (x1, y1)
         self.p2 = (x2, y2)
         self._len = max(((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5, 1e-9)
+        self._slack_t = max(self.ENDPOINT_SLACK, self.ENDPOINT_SLACK_ABS / self._len)
+
+    @property
+    def endpoint_slack_t(self) -> float:
+        """Effective endpoint tolerance in segment-parameter (t) units."""
+        return self._slack_t
 
     def side(self, x: float, y: float) -> float:
         """Signed scalar (z-component of the cross product)."""
@@ -81,31 +57,16 @@ class VirtualLine:
         )
 
     def signed_distance(self, x: float, y: float) -> float:
-        """Perpendicular distance from the point to the line, signed by side.
-
-        Normalised by the segment length so the value is the true distance in
-        frame units [0,1] — this is what the crossing hysteresis band compares
-        against, independent of how long the drawn line is.
-        """
+        """Signed perpendicular distance, normalised to frame units [0,1]."""
         return self.side(x, y) / self._len
 
     def projection_t(self, x: float, y: float) -> float:
-        """Where the point projects along P1→P2 (0 = P1, 1 = P2).
-
-        Used to check the crossing happened *within the drawn span*, not past
-        an endpoint — works for hysteresis (uses the current point, not a
-        movement segment).
-        """
+        """Where the point projects along P1→P2 (0 = P1, 1 = P2)."""
         dx, dy = self.p2[0] - self.p1[0], self.p2[1] - self.p1[1]
         return ((x - self.p1[0]) * dx + (y - self.p1[1]) * dy) / (self._len * self._len)
 
     def crossing_param(self, ax: float, ay: float, bx: float, by: float) -> Optional[float]:
-        """
-        Intersection parameter t of the movement segment A→B with this line,
-        where the intersection point is P1 + t·(P2−P1).  Returns None when the
-        two segments do not actually intersect (parallel, or the track crossed
-        the infinite line beyond the drawn endpoints).
-        """
+        """Intersection param t of movement A→B with this line, or None if no intersection."""
         rx, ry = self.p2[0] - self.p1[0], self.p2[1] - self.p1[1]
         sx, sy = bx - ax, by - ay
         denom = rx * sy - ry * sx
@@ -114,48 +75,20 @@ class VirtualLine:
         qpx, qpy = ax - self.p1[0], ay - self.p1[1]
         t = (qpx * sy - qpy * sx) / denom          # position along P1→P2
         u = (qpx * ry - qpy * rx) / denom          # position along A→B
-        if -self.ENDPOINT_SLACK <= t <= 1.0 + self.ENDPOINT_SLACK and 0.0 <= u <= 1.0:
+        if -self._slack_t <= t <= 1.0 + self._slack_t and 0.0 <= u <= 1.0:
             return t
         return None
 
 
 class LineCrossingTracker:
-    """
-    Detects line crossings from a stream of per-track centroid updates.
+    """Detects line crossings from per-track centroid updates; state is capped
+    (``prune``) as a leak guard since track IDs grow unbounded over 24/7 uptime."""
 
-    State
-    -----
-    One entry per (source_id, track_id, line_id) holding the last observed
-    *side* sign and the frame index it was last updated.  ``evict`` removes a
-    track's entries when the registry decides the track is gone; ``prune``
-    enforces a hard upper bound on the number of entries as a leak guard for
-    24/7 operation (Phase 1.3).
+    # Hysteresis band (fraction of frame) past the line before a crossing confirms.
+    DEFAULT_BAND = 0.010
 
-    Why bounded memory matters
-    --------------------------
-    Track IDs are monotonic — a busy night market produces thousands of unique
-    IDs per hour.  Without a cap the state dict grows without limit.  The cap is
-    a safety net; under normal operation ``TrackRegistry``-driven eviction keeps
-    the dict far below it.
-    """
-
-    # Hysteresis band (fraction of the frame). A track must be at least this far
-    # past the line — on the *new* side — before a crossing is confirmed. This
-    # is the fix for over-counting: a centroid jittering by a few pixels right
-    # on the line no longer produces a burst of alternating in/out events; the
-    # track has to genuinely move across.  ~1.5% of the frame ≈ 16 px at 1080p.
-    DEFAULT_BAND = 0.015
-
-    # Per-(track, line) debounce. After a crossing is counted, any further
-    # crossing of the *same track on the same line* within this many seconds is
-    # suppressed (the side state still updates, it just isn't tallied). This is
-    # the fix for one person loitering and stepping back and forth across the
-    # drawn line: the band already kills sub-pixel jitter, but a real to-and-fro
-    # walk produces several genuine crossings — debouncing collapses them to one.
-    # A legitimate enter-then-leave happens minutes apart, far beyond this window,
-    # so it is unaffected. 0 disables the debounce (the default here, so the core
-    # stays policy-free and unit tests are deterministic); the edge enables it via
-    # ``AppConfig.crossing_cooldown_s`` (NM_CROSSING_COOLDOWN, default 2 s).
+    # Debounce: repeat crossing of same track/line within this window is suppressed.
+    # 0 = disabled (deterministic tests); edge sets via NM_CROSSING_COOLDOWN.
     DEFAULT_COOLDOWN_S = 0.0
 
     def __init__(
@@ -173,8 +106,6 @@ class LineCrossingTracker:
         self.band = band
         self.cooldown_s = cooldown_s
         # key -> (committed_side: -1|0|+1, last_frame: int)
-        #   committed_side is the side the track is *known* to be on; it only
-        #   changes once the track moves a full band past the line.
         self._state: Dict[Tuple[int, int, str], Tuple[int, int]] = {}
         # key -> timestamp of the last *counted* crossing (debounce anchor).
         self._last_cross: Dict[Tuple[int, int, str], float] = {}
@@ -218,20 +149,8 @@ class LineCrossingTracker:
         obj_class: str = "person",
         timestamp: Optional[float] = None,
     ) -> List[Dict]:
-        """
-        Feed one centroid observation; return any crossing events produced.
-
-        Counting model (hysteresis)
-        ---------------------------
-        Each (track, line) remembers the *committed side* it is on. A crossing
-        is emitted only when the track moves at least ``band`` past the line
-        onto the other side **and** projects within the drawn segment span.
-        Tiny jitter around the line stays inside the band and is ignored — so
-        one real pass produces exactly one count, never a burst.
-
-        Each event is a plain dict:
-          { line_id, direction, class, track_id, source_id, timestamp }
-        """
+        """Feed one centroid observation; return crossing events as
+        {line_id, direction, class, track_id, source_id, timestamp} dicts."""
         ts = time.time() if timestamp is None else timestamp
         events: List[Dict] = []
 
@@ -252,15 +171,11 @@ class LineCrossingTracker:
                 if committed == 0:
                     committed = clear_side          # first clear reading — arm, no count
                 elif clear_side != committed:
-                    # Genuine crossing onto the other side. Count it only if the
-                    # crossing point is within the drawn segment span.
+                    # count only if within the drawn segment span
                     t = line.projection_t(norm_x, norm_y)
-                    within = -line.ENDPOINT_SLACK <= t <= 1.0 + line.ENDPOINT_SLACK
+                    within = -line.endpoint_slack_t <= t <= 1.0 + line.endpoint_slack_t
                     committed = clear_side          # commit regardless (it did move)
-                    # Debounce: ignore a repeat crossing of the same track on the
-                    # same line within cooldown_s of the last counted one (a person
-                    # walking back and forth across the line is one visit, not many).
-                    last = self._last_cross.get(key)
+                    last = self._last_cross.get(key)  # debounce repeat crossings
                     debounced = (
                         self.cooldown_s > 0.0
                         and last is not None
@@ -302,11 +217,7 @@ class LineCrossingTracker:
             del self._last_cross[k]
 
     def prune(self) -> int:
-        """
-        Hard-cap guard: if state exceeds ``max_state`` drop the oldest entries
-        (by last-updated frame).  Returns the number of entries removed.
-        Should be a no-op in normal operation.
-        """
+        """Drop oldest entries past ``max_state``; returns count removed (normally 0)."""
         excess = len(self._state) - self.max_state
         if excess <= 0:
             return 0
@@ -326,20 +237,8 @@ class LineCrossingTracker:
 # =============================================================================
 
 class TrackRegistry:
-    """
-    Tracks the last frame index each (source_id, track_id) was seen and decides
-    when a track is *really* gone.
-
-    Why this exists
-    ---------------
-    DeepStream's tracker legitimately drops an object from ``obj_meta_list`` for
-    a few frames during a brief occlusion while still holding the track
-    internally.  The old pipeline evicted crossing state on the *first* missed
-    frame, which wiped the side-sign history mid-crossing → missed or
-    double-counted crossings.  Here a track is only evicted after it has been
-    unseen for ``grace_frames`` consecutive frames, comfortably longer than the
-    tracker's own shadow-tracking age.
-    """
+    """Evicts a track's crossing state only after ``grace_frames`` unseen frames,
+    so brief tracker occlusion doesn't wipe mid-crossing side-sign history."""
 
     def __init__(self, grace_frames: int = 45) -> None:
         self.grace_frames = grace_frames
@@ -349,11 +248,7 @@ class TrackRegistry:
         self._last_seen[(source_id, track_id)] = frame_idx
 
     def sweep(self, current_frame: int) -> List[TrackKey]:
-        """
-        Return (and forget) the keys whose last-seen frame is older than the
-        grace window.  The caller is responsible for evicting the corresponding
-        crossing state.
-        """
+        """Return (and forget) keys unseen past the grace window; caller evicts their state."""
         evicted = [
             key for key, last in self._last_seen.items()
             if current_frame - last > self.grace_frames
@@ -371,31 +266,9 @@ class TrackRegistry:
 # =============================================================================
 
 class StaticTrackSuppressor:
-    """
-    Flags tracks that sit still on a fixed spot for too long.
-
-    Why this exists
-    ---------------
-    The detector sometimes locks onto a *fixed object* (a menu board, a standee,
-    a bin) and the tracker keeps that phantom ID alive indefinitely — including
-    on frames where the detector doesn't fire, where it survives as a
-    shadow-tracked object with negative confidence. Raising the confidence
-    threshold can't remove it (a shadow track bypasses the gate, and a genuinely
-    over-confident false positive sits above any sane threshold). A real shopper
-    moves; a fixed object never does — so we suppress any track that stays within
-    ``radius`` (normalised frame units) of where we first saw it settle for at
-    least ``min_seconds``.
-
-    Self-healing: the moment a track moves beyond ``radius`` the anchor resets
-    and the dwell timer restarts, so it stops being suppressed immediately. This
-    only removes the object from the current frame's metadata (OSD / heatmap /
-    counting / face capture) — the tracker keeps its own internal state, and a
-    static object never crosses a line anyway, so counts are unaffected.
-
-    Trade-off: a person standing genuinely still longer than ``min_seconds``
-    (e.g. eating at a standing table) is also suppressed until they move. Tune
-    ``min_seconds`` up or disable via ``NM_STATIC_SUPPRESS=0`` if that matters.
-    """
+    """Flags tracks stuck within ``radius`` of one spot for ``min_seconds`` (catches
+    fixed-object false positives that a confidence threshold can't remove);
+    self-heals once the track moves. Also suppresses genuinely motionless people."""
 
     def __init__(self, radius: float = 0.025, min_seconds: float = 20.0) -> None:
         self.radius = radius
@@ -449,19 +322,8 @@ class StaticTrackSuppressor:
 # =============================================================================
 
 class HeatmapAccumulator:
-    """
-    2-D density grid of tracked-object centroids, normalised to the frame so the
-    matrix is resolution-independent.
-
-    Windowed semantics (the fix)
-    ----------------------------
-    The probe calls ``update`` for every object every frame and ``snapshot`` +
-    ``reset`` once per publish interval.  Each published grid therefore counts
-    object-presence over the **last interval only** (a rate), not an all-time
-    cumulative total.  This matches the front-end ``SafetyDashboard`` which does
-    ``grid = max(grid, incoming)`` then decays — a cumulative input would latch
-    every visited cell to red forever.
-    """
+    """Resolution-independent density grid; ``reset`` is called after each publish
+    so each grid covers one interval only, not an all-time cumulative total."""
 
     def __init__(self, rows: int = 36, cols: int = 64) -> None:
         self.rows = rows
@@ -488,13 +350,8 @@ class HeatmapAccumulator:
 # =============================================================================
 
 class StatsCollector:
-    """
-    Accumulates lightweight counters and, once per ``interval_s``, returns a
-    stats snapshot (FPS, objects/frame, crossings) for logging.  Deliberately
-    log-based rather than a Prometheus server — for a 2–3 camera thesis a
-    periodic structured log line is enough to populate the evaluation tables
-    without standing up a metrics stack.
-    """
+    """Accumulates counters and returns a stats snapshot (FPS, objects/frame,
+    crossings) once per ``interval_s``, for logging."""
 
     def __init__(self, interval_s: float = 10.0) -> None:
         self.interval_s = interval_s
