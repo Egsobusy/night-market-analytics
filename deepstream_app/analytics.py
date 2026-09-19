@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """pyds-free analytics core (VirtualLine, LineCrossingTracker, TrackRegistry,
-HeatmapAccumulator, StatsCollector, load_lines) — unit-testable, no GPU needed."""
+HeatmapAccumulator, StatsCollector, decide_object, load_lines) — unit-testable,
+no GPU needed."""
 
 from __future__ import annotations
 
 import json
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -386,6 +388,86 @@ class StatsCollector:
 
 
 # =============================================================================
+# Per-object decision — what the probe should do with one detected object
+# =============================================================================
+
+@dataclass
+class ObjectDecision:
+    """Verdict for one object: drop, or keep + report crossing/face/analytics outcomes."""
+
+    drop: bool
+    crossing_events: List[Dict]
+    face_harvest_candidate: Optional[Tuple[float, int, Tuple[float, float, float, float]]]
+    analytics_entry: Optional[Dict]
+
+
+def decide_object(
+    *,
+    obj_class: str,
+    confidence: float,
+    track_id: int,
+    source_id: int,
+    stream_name: str,
+    rect_left: float,
+    rect_top: float,
+    rect_width: float,
+    rect_height: float,
+    frame_w: int,
+    frame_h: int,
+    batch_idx: int,
+    thresholds: Dict[str, float],
+    crossing: LineCrossingTracker,
+    heatmap: HeatmapAccumulator,
+    registry: TrackRegistry,
+    suppressor: Optional[StaticTrackSuppressor] = None,
+    capture_faces: bool = False,
+    face_min_width_px: float = 0,
+    already_face_sampled: bool = False,
+    publish_bbox: bool = False,
+) -> ObjectDecision:
+    """Confidence gate + static suppression, then feed survivors to crossing/heatmap/registry."""
+    thr = thresholds.get(obj_class, 0.0)
+    if thr > 0.0 and 0.0 <= confidence < thr:
+        return ObjectDecision(drop=True, crossing_events=[], face_harvest_candidate=None, analytics_entry=None)
+
+    norm_x = min(1.0, max(0.0, (rect_left + rect_width * 0.5) / frame_w))
+    norm_y = min(1.0, max(0.0, (rect_top + rect_height * 0.5) / frame_h))
+
+    if suppressor is not None and suppressor.update(source_id, track_id, norm_x, norm_y):
+        return ObjectDecision(drop=True, crossing_events=[], face_harvest_candidate=None, analytics_entry=None)
+
+    heatmap.update(norm_x, norm_y)
+    events = crossing.update(source_id, track_id, norm_x, norm_y, batch_idx, obj_class)
+    registry.mark_seen(source_id, track_id, batch_idx)
+
+    face_candidate = None
+    if (capture_faces and obj_class == "person"
+            and rect_width >= face_min_width_px and not already_face_sampled):
+        face_candidate = (
+            rect_width * rect_height, track_id,
+            (rect_left, rect_top, rect_width, rect_height),
+        )
+
+    analytics_entry = None
+    if publish_bbox:
+        analytics_entry = {
+            "sensor_id": stream_name,
+            "object_id": int(track_id),
+            "bbox": {
+                "topleftx": float(rect_left),
+                "toplefty": float(rect_top),
+                "bottomrightx": float(rect_left + rect_width),
+                "bottomrighty": float(rect_top + rect_height),
+            },
+        }
+
+    return ObjectDecision(
+        drop=False, crossing_events=events,
+        face_harvest_candidate=face_candidate, analytics_entry=analytics_entry,
+    )
+
+
+# =============================================================================
 # Config loading
 # =============================================================================
 
@@ -407,3 +489,41 @@ def load_lines(path: str) -> List[VirtualLine]:
     except (KeyError, ValueError, TypeError) as exc:
         log.error("Failed to parse lines config %s: %s", path, exc)
         return [VirtualLine("default", 0.0, 0.5, 1.0, 0.5)]
+
+
+# =============================================================================
+# Backend sync — pure helpers shared by main()'s startup and hot-reload poller
+# =============================================================================
+
+DEFAULT_THRESHOLDS: Dict[str, float] = {"person": 0.45, "car": 0.40, "motorcycle": 0.40}
+
+
+def build_lines_by_source(cameras_data: list, stream_names: List[str]) -> Dict[int, List[VirtualLine]]:
+    """Build {source_index → [VirtualLine]} from a /cameras/active payload."""
+    result: Dict[int, List[VirtualLine]] = {}
+    for i, name in enumerate(stream_names):
+        cam = next((c for c in cameras_data if c["name"] == name), None)
+        if cam:
+            result[i] = [
+                VirtualLine(l["line_id"], l["x1"], l["y1"], l["x2"], l["y2"])
+                for l in cam.get("lines", [])
+            ]
+    return result
+
+
+def lines_hash(lines_by_source: Dict[int, List[VirtualLine]]) -> str:
+    """Comparable fingerprint of a lines map, for cheap hot-reload change detection."""
+    return str({k: [(l.line_id, l.p1, l.p2) for l in v] for k, v in lines_by_source.items()})
+
+
+def capture_streams_from(cameras_data: list) -> set:
+    """Camera names with proof capture enabled (default on)."""
+    return {c["name"] for c in cameras_data if c.get("capture", True)}
+
+
+def thresholds_from_settings(settings: dict) -> Dict[str, float]:
+    """Map a /api/settings payload → {class_name: min_confidence}."""
+    return {
+        cls: float(settings.get(f"thr_{cls}", default))
+        for cls, default in DEFAULT_THRESHOLDS.items()
+    }

@@ -11,6 +11,7 @@ from typing import Optional
 
 from sqlalchemy import select
 
+import demographics_calibration as calib
 from database import async_session
 from models import DemographicRecord
 from websocket_manager import manager as ws_manager
@@ -29,70 +30,7 @@ DET_THRESH = float(os.environ.get("NM_DEMOGRAPHICS_DET_THRESH", "0.3"))
 INSIGHTFACE_PACK = os.environ.get("NM_DEMOGRAPHICS_PACK", "buffalo_l")
 EMOTION_MODEL = os.environ.get("NM_DEMOGRAPHICS_EMOTION_MODEL", "enet_b0_8_best_vgaf")
 
-# Domain calibration: night crops bias genderage/HSEmotion, so recentre age and
-# reweight emotion valence toward a realistic aggregate distribution.
-AGE_RAW_MEAN = float(os.environ.get("NM_DEMOGRAPHICS_AGE_RAW_MEAN", "38"))
-AGE_TARGET   = float(os.environ.get("NM_DEMOGRAPHICS_AGE_TARGET",   "30"))
-AGE_SPREAD   = float(os.environ.get("NM_DEMOGRAPHICS_AGE_SPREAD",   "1.15"))
-EMO_NEUTRAL_BIAS = float(os.environ.get("NM_DEMOGRAPHICS_EMO_NEUTRAL_BIAS", "1.35"))
-EMO_NEG_PENALTY  = float(os.environ.get("NM_DEMOGRAPHICS_EMO_NEG_PENALTY",  "0.60"))
-EMO_POS_GAIN     = float(os.environ.get("NM_DEMOGRAPHICS_EMO_POS_GAIN",     "1.55"))
-
 _queue: "asyncio.Queue[tuple[str, int, str]]" = asyncio.Queue(maxsize=QUEUE_MAX)
-
-
-def _age_group(age: float) -> str:
-    """Bucket a raw age estimate into reportable groups."""
-    if age < 13:
-        return "child"          # 0–12
-    if age < 20:
-        return "teen"           # 13–19
-    if age < 30:
-        return "young-adult"    # 20–29
-    if age < 45:
-        return "adult"          # 30–44
-    if age < 60:
-        return "middle-aged"    # 45–59
-    return "senior"             # 60+
-
-
-# HSEmotion emits 8 AffectNet classes; we report a 3-way valence instead, which
-# is far more robust on small/dim night-market faces than the raw 8-way label.
-_EMOTION_VALENCE = {
-    "happiness": "positive", "happy": "positive", "surprise": "positive",
-    "neutral": "neutral",
-    "anger": "negative", "contempt": "negative", "disgust": "negative",
-    "fear": "negative", "sadness": "negative", "sad": "negative",
-}
-
-
-def _emotion_valence(label: Optional[str]) -> Optional[str]:
-    """Collapse a raw emotion label into positive | neutral | negative."""
-    if not label:
-        return None
-    return _EMOTION_VALENCE.get(label.lower(), "neutral")
-
-
-# HSEmotion 8-class softmax order (enet_b0_8): index → AffectNet class.
-#   0 Anger · 1 Contempt · 2 Disgust · 3 Fear · 4 Happiness · 5 Neutral · 6 Sadness · 7 Surprise
-def _calibrate_emotion(scores) -> str:
-    """Pick a valence from the 8 softmax scores, weighted (not argmax) to counter
-    the model's negative-class bias on dark crops."""
-    try:
-        pos = max(float(scores[4]), float(scores[7])) * EMO_POS_GAIN
-        neu = float(scores[5]) * EMO_NEUTRAL_BIAS
-        neg = max(float(scores[0]), float(scores[1]), float(scores[2]),
-                  float(scores[3]), float(scores[6])) * EMO_NEG_PENALTY
-    except (TypeError, IndexError, ValueError):
-        return "neutral"
-    return max((neu, "neutral"), (pos, "positive"), (neg, "negative"))[1]
-
-
-def _calibrate_age(age: float) -> float:
-    """Recentre + spread a raw age estimate onto the expected distribution, then clip."""
-    if age <= 0:
-        return age
-    return max(5.0, min(85.0, AGE_TARGET + (age - AGE_RAW_MEAN) * AGE_SPREAD))
 
 
 class _Analyzer:
@@ -159,7 +97,7 @@ class _Analyzer:
         else:
             gender = "male" if int(getattr(face, "gender", 1)) == 1 else "female"
 
-        age = _calibrate_age(float(getattr(face, "age", 0) or 0))
+        age = calib.calibrate_age(float(getattr(face, "age", 0) or 0))
 
         emotion = None
         try:
@@ -170,12 +108,12 @@ class _Analyzer:
             if x2 > x1 and y2 > y1:
                 face_rgb = cv2.cvtColor(img[y1:y2, x1:x2], cv2.COLOR_BGR2RGB)
                 _, scores = self._emotion.predict_emotions(face_rgb, logits=False)
-                emotion = _calibrate_emotion(scores)
+                emotion = calib.calibrate_emotion(scores)
         except Exception as exc:  # noqa: BLE001
             log.debug("emotion inference failed: %s", exc)
 
         return {
-            "age_group": _age_group(age),
+            "age_group": calib.age_group(age),
             "gender": gender,
             "emotion": emotion,
             "confidence": float(getattr(face, "det_score", 0.0) or 0.0),

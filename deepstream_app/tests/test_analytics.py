@@ -10,13 +10,19 @@ import json
 import pytest
 
 from analytics import (
+    DEFAULT_THRESHOLDS,
     HeatmapAccumulator,
     LineCrossingTracker,
     StaticTrackSuppressor,
     StatsCollector,
     TrackRegistry,
     VirtualLine,
+    build_lines_by_source,
+    capture_streams_from,
+    decide_object,
+    lines_hash,
     load_lines,
+    thresholds_from_settings,
 )
 
 # A horizontal centre line: side(x, y) reduces to (y - 0.5).
@@ -329,6 +335,96 @@ def test_stats_emits_after_interval():
     assert sc.maybe_emit(now=1012.0) is None
 
 
+# ── decide_object ─────────────────────────────────────────────────────────────
+
+def _decide(**overrides):
+    line = VirtualLine("l", 0.4, 0.5, 0.6, 0.5)
+    kwargs = dict(
+        obj_class="person", confidence=0.9, track_id=1, source_id=0, stream_name="cam0",
+        rect_left=0.0, rect_top=0.0, rect_width=100.0, rect_height=200.0,
+        frame_w=1000, frame_h=1000, batch_idx=1,
+        thresholds={}, crossing=LineCrossingTracker([line]), heatmap=HeatmapAccumulator(),
+        registry=TrackRegistry(), suppressor=None,
+        capture_faces=False, face_min_width_px=0, already_face_sampled=False, publish_bbox=False,
+    )
+    kwargs.update(overrides)
+    return decide_object(**kwargs), kwargs
+
+
+def test_decide_object_drops_below_threshold_without_touching_trackers():
+    d, k = _decide(confidence=0.2, thresholds={"person": 0.5})
+    assert d.drop is True
+    assert d.crossing_events == []
+    assert k["heatmap"].total() == 0
+    assert len(k["registry"]) == 0
+
+
+def test_decide_object_keeps_object_at_or_above_threshold():
+    d, _ = _decide(confidence=0.5, thresholds={"person": 0.5})
+    assert d.drop is False
+
+
+def test_decide_object_negative_confidence_shadow_track_kept():
+    d, _ = _decide(confidence=-1.0, thresholds={"person": 0.5})
+    assert d.drop is False
+
+
+def test_decide_object_suppressed_static_track_dropped():
+    suppressor = StaticTrackSuppressor(radius=0.5, min_seconds=0.0)
+    d, _ = _decide(suppressor=suppressor, rect_left=0, rect_top=0, rect_width=1, rect_height=1)
+    # First observation always arms the suppressor (not yet dwelled) — not dropped.
+    assert d.drop is False
+    d2, k2 = _decide(suppressor=suppressor, rect_left=0, rect_top=0, rect_width=1, rect_height=1)
+    assert d2.drop is True
+    assert len(k2["registry"]) == 0  # dropped object never reaches registry.mark_seen
+
+
+def test_decide_object_updates_heatmap_crossing_and_registry():
+    d, k = _decide(rect_left=450, rect_top=450, rect_width=100, rect_height=100, batch_idx=7)
+    assert d.drop is False
+    assert k["heatmap"].total() == 1
+    assert len(k["registry"]) == 1
+
+
+def test_decide_object_face_harvest_candidate_only_for_wide_unsampled_person():
+    d, _ = _decide(capture_faces=True, face_min_width_px=50, rect_width=100, rect_height=50)
+    assert d.face_harvest_candidate == (100 * 50, 1, (0.0, 0.0, 100.0, 50.0))
+
+    d_narrow, _ = _decide(capture_faces=True, face_min_width_px=200, rect_width=100)
+    assert d_narrow.face_harvest_candidate is None
+
+    d_car, _ = _decide(capture_faces=True, obj_class="car", face_min_width_px=50, rect_width=100)
+    assert d_car.face_harvest_candidate is None
+
+    d_seen, _ = _decide(capture_faces=True, face_min_width_px=50, rect_width=100, already_face_sampled=True)
+    assert d_seen.face_harvest_candidate is None
+
+
+def test_decide_object_analytics_entry_only_when_publishing():
+    d_off, _ = _decide(publish_bbox=False)
+    assert d_off.analytics_entry is None
+
+    d_on, _ = _decide(publish_bbox=True, rect_left=1, rect_top=2, rect_width=3, rect_height=4)
+    assert d_on.analytics_entry == {
+        "sensor_id": "cam0", "object_id": 1,
+        "bbox": {"topleftx": 1.0, "toplefty": 2.0, "bottomrightx": 4.0, "bottomrighty": 6.0},
+    }
+
+
+def test_decide_object_reports_crossing_events_from_shared_tracker():
+    line = VirtualLine("l", 0.4, 0.5, 0.6, 0.5)   # x in [0.4, 0.6] at y=0.5
+    tracker = LineCrossingTracker([line])
+    heatmap, registry = HeatmapAccumulator(), TrackRegistry()
+    # norm_x = (450 + 100*0.5) / 1000 = 0.5 — within the drawn segment span.
+    d1, _ = _decide(crossing=tracker, heatmap=heatmap, registry=registry,
+                     rect_left=450, rect_top=300, rect_width=100, rect_height=0, batch_idx=1)
+    assert d1.crossing_events == []
+    d2, _ = _decide(crossing=tracker, heatmap=heatmap, registry=registry,
+                     rect_left=450, rect_top=700, rect_width=100, rect_height=0, batch_idx=2)
+    assert len(d2.crossing_events) == 1
+    assert d2.crossing_events[0]["direction"] == "in"
+
+
 # ── load_lines ───────────────────────────────────────────────────────────────
 
 def test_load_lines_parses_file(tmp_path):
@@ -345,3 +441,48 @@ def test_load_lines_missing_file_falls_back():
     lines = load_lines("/nonexistent/path/lines.json")
     assert len(lines) == 1
     assert lines[0].line_id == "default"
+
+
+# ── Backend sync (build_lines_by_source / lines_hash / capture_streams_from /
+#    thresholds_from_settings) ─────────────────────────────────────────────────
+
+CAMERAS = [
+    {"name": "cam0", "capture": True, "lines": [
+        {"line_id": "a", "x1": 0.0, "y1": 0.5, "x2": 1.0, "y2": 0.5},
+    ]},
+    {"name": "cam1", "capture": False, "lines": []},
+]
+
+
+def test_build_lines_by_source_maps_by_stream_index():
+    result = build_lines_by_source(CAMERAS, ["cam0", "cam1"])
+    assert result[0][0].line_id == "a"
+    assert result[1] == []
+
+
+def test_build_lines_by_source_skips_unknown_stream():
+    result = build_lines_by_source(CAMERAS, ["cam0", "cam_missing"])
+    assert 0 in result and 1 not in result
+
+
+def test_lines_hash_stable_and_sensitive_to_change():
+    a = build_lines_by_source(CAMERAS, ["cam0"])
+    b = build_lines_by_source(CAMERAS, ["cam0"])
+    assert lines_hash(a) == lines_hash(b)          # same input, same hash
+    moved = [{**CAMERAS[0], "lines": [
+        {"line_id": "a", "x1": 0.1, "y1": 0.5, "x2": 1.0, "y2": 0.5},
+    ]}]
+    c = build_lines_by_source(moved, ["cam0"])
+    assert lines_hash(a) != lines_hash(c)           # moved endpoint, different hash
+
+
+def test_capture_streams_from_defaults_to_enabled():
+    assert capture_streams_from(CAMERAS) == {"cam0"}
+    assert capture_streams_from([{"name": "cam2"}]) == {"cam2"}  # missing key defaults True
+
+
+def test_thresholds_from_settings_falls_back_to_defaults():
+    got = thresholds_from_settings({"thr_person": 0.6})
+    assert got["person"] == 0.6
+    assert got["car"] == DEFAULT_THRESHOLDS["car"]
+    assert got["motorcycle"] == DEFAULT_THRESHOLDS["motorcycle"]

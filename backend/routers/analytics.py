@@ -55,6 +55,32 @@ def _weather_clause(weather: Optional[str], ts_col: str) -> str:
         )"""
 
 
+def _weather_lateral_join(ts_col: str) -> str:
+    """JOIN LATERAL resolving one effective weather_type per ``ts_col`` row
+    (same backfill-precedence rule as ``_weather_clause``)."""
+    return f"""
+        JOIN LATERAL (
+            SELECT wr.weather_type
+            FROM weather_records wr
+            WHERE {ts_col} >= wr.start_time
+              AND (wr.end_time IS NULL OR {ts_col} < wr.end_time)
+            ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
+            LIMIT 1
+        ) wr ON true"""
+
+
+def _filters(
+    stream_id: Optional[str],
+    weather: Optional[str],
+    ts_col: str,
+    stream_col: str = "stream_id",
+) -> tuple[str, str, dict]:
+    """Shared (stream_filter, weather_filter, params) for windowed endpoints below."""
+    stream_filter = f"AND {stream_col} = :stream_id" if stream_id else ""
+    weather_filter = _weather_clause(weather, ts_col)
+    return stream_filter, weather_filter, {"stream_id": stream_id, "weather": weather}
+
+
 # ── Traffic ───────────────────────────────────────────────────────────────────
 
 @router.get("/traffic/hourly", response_model=List[HourlyTraffic])
@@ -67,8 +93,8 @@ async def hourly_traffic(
     db: AsyncSession = Depends(get_session),
 ):
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "recorded_at")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "recorded_at")
+    params.update(start=t_start, end=t_end)
     result = await db.execute(
         text(f"""
             SELECT
@@ -82,7 +108,7 @@ async def hourly_traffic(
             GROUP BY 1
             ORDER BY 1
         """),
-        {"start": t_start, "end": t_end, "stream_id": stream_id, "weather": weather},
+        params,
     )
     return [HourlyTraffic(hour=r.hour, entries=r.entries or 0, exits=r.exits or 0)
             for r in result.fetchall()]
@@ -101,8 +127,8 @@ async def traffic_timeline(
     if not start and not end:
         t_start = _now_utc() - timedelta(minutes=minutes)
         t_end = _now_utc()
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "recorded_at")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "recorded_at")
+    params.update(start=t_start, end=t_end)
     result = await db.execute(
         text(f"""
             SELECT
@@ -116,7 +142,7 @@ async def traffic_timeline(
             GROUP BY 1
             ORDER BY 1
         """),
-        {"start": t_start, "end": t_end, "stream_id": stream_id, "weather": weather},
+        params,
     )
     return [{"ts": r.ts, "in": r.in_count or 0, "out": r.out_count or 0}
             for r in result.fetchall()]
@@ -133,7 +159,8 @@ async def traffic_summary(
     """Per-camera IN/OUT totals (with per-class breakdown) for the window —
     seeds the live dashboard counters so they survive a page reload."""
     t_start, t_end = _window(hours, start, end)
-    weather_filter = _weather_clause(weather, "recorded_at")
+    _, weather_filter, params = _filters(None, weather, "recorded_at")
+    params.update(start=t_start, end=t_end)
     result = await db.execute(
         text(f"""
             SELECT
@@ -147,7 +174,7 @@ async def traffic_summary(
             GROUP BY stream_id, COALESCE(obj_class, 'person')
             ORDER BY stream_id
         """),
-        {"start": t_start, "end": t_end, "weather": weather},
+        params,
     )
     per_cam: dict[str, dict] = {}
     for r in result.fetchall():
@@ -170,8 +197,8 @@ async def demographics_summary(
     db: AsyncSession = Depends(get_session),
 ):
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "event_time")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "event_time")
+    params.update(start=t_start, end=t_end)
     result = await db.execute(
         text(f"""
             SELECT gender, age_group, emotion, COUNT(*) AS cnt
@@ -187,7 +214,7 @@ async def demographics_summary(
             ) best
             GROUP BY gender, age_group, emotion
         """),
-        {"start": t_start, "end": t_end, "stream_id": stream_id, "weather": weather},
+        params,
     )
     rows = result.fetchall()
     gender:   dict[str, int] = {}
@@ -217,8 +244,8 @@ async def demographics_samples(
 ):
     """Most recent labelled face crops — example evidence for the dashboard."""
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "event_time")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "event_time")
+    params.update(start=t_start, end=t_end, limit=limit)
     result = await db.execute(
         text(f"""
             SELECT id, event_time, stream_id, track_id, age_group, gender, emotion, image_path
@@ -230,7 +257,7 @@ async def demographics_samples(
             ORDER BY event_time DESC, id DESC
             LIMIT :limit
         """),
-        {"start": t_start, "end": t_end, "limit": limit, "stream_id": stream_id, "weather": weather},
+        params,
     )
     return [
         DemographicSample(
@@ -253,8 +280,8 @@ async def zone_counts(
     db: AsyncSession = Depends(get_session),
 ):
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "recorded_at")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "recorded_at")
+    params.update(start=t_start, end=t_end)
     result = await db.execute(
         text(f"""
             SELECT zone_id, direction, SUM(count) AS total
@@ -265,7 +292,7 @@ async def zone_counts(
             GROUP BY zone_id, direction
             ORDER BY zone_id, direction
         """),
-        {"start": t_start, "end": t_end, "stream_id": stream_id, "weather": weather},
+        params,
     )
     return [ZoneSummary(zone_id=r.zone_id, direction=r.direction or "", total=r.total or 0)
             for r in result.fetchall()]
@@ -284,8 +311,8 @@ async def dwell_times(
     db: AsyncSession = Depends(get_session),
 ):
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND te.stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "te.event_time")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "te.event_time", "te.stream_id")
+    params.update(start=t_start, end=t_end, limit=limit)
     result = await db.execute(
         text(f"""
             SELECT
@@ -310,7 +337,7 @@ async def dwell_times(
             ORDER BY dwell_secs DESC
             LIMIT :limit
         """),
-        {"start": t_start, "end": t_end, "limit": limit, "stream_id": stream_id, "weather": weather},
+        params,
     )
     return [
         DwellPoint(
@@ -330,8 +357,7 @@ async def peak_hours(
     weather: Optional[str] = None,
     db: AsyncSession = Depends(get_session),
 ):
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "event_time")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "event_time")
     result = await db.execute(
         text(f"""
             SELECT
@@ -344,7 +370,7 @@ async def peak_hours(
             GROUP BY 1
             ORDER BY 1
         """),
-        {"stream_id": stream_id, "weather": weather},
+        params,
     )
     return [
         {"hour": int(r.hour_slot), "crowd": int(r.peak_count)}
@@ -366,8 +392,8 @@ async def calendar_heatmap(
     """7×24 matrix of IN crossings by local weekday × hour-of-day (converted
     from stored UTC)."""
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "recorded_at")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "recorded_at")
+    params.update(tz=LOCAL_TZ, start=t_start, end=t_end)
     result = await db.execute(
         text(f"""
             SELECT
@@ -380,8 +406,7 @@ async def calendar_heatmap(
             {weather_filter}
             GROUP BY 1, 2
         """),
-        {"tz": LOCAL_TZ, "start": t_start, "end": t_end,
-         "stream_id": stream_id, "weather": weather},
+        params,
     )
     matrix = [[0 for _ in range(24)] for _ in range(7)]
     peak = 0
@@ -417,8 +442,8 @@ async def dwell_histogram(
     last-first tracking_events timestamp per track). max_dwell caps stale/static
     track IDs from ruining the mean."""
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    params = {"start": t_start, "end": t_end, "stream_id": stream_id, "max_dwell": max_dwell}
+    stream_filter, _, params = _filters(stream_id, None, "event_time")
+    params.update(start=t_start, end=t_end, max_dwell=max_dwell)
     # Per-track dwell seconds CTE, reused by histogram + mean/median.
     dwell_cte = f"""
         WITH d AS (
@@ -582,22 +607,13 @@ async def compare(
 
     if dimension == "weather":
         sf = "AND zc.stream_id = :stream_id" if stream_id else ""
-        # LATERAL picks one effective weather_type per timestamp (see _weather_clause);
-        # a plain JOIN could double-count a row across overlapping intervals.
         sql = f"""
             SELECT wr.weather_type AS grp,
                    COALESCE(SUM(zc.count) FILTER (WHERE zc.direction='in'),  0) AS ins,
                    COALESCE(SUM(zc.count) FILTER (WHERE zc.direction='out'), 0) AS outs,
                    COUNT(DISTINCT date_trunc('hour', zc.recorded_at))           AS active_hours
             FROM zone_counts zc
-            JOIN LATERAL (
-                SELECT wr.weather_type
-                FROM weather_records wr
-                WHERE zc.recorded_at >= wr.start_time
-                  AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
-                ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
-                LIMIT 1
-            ) wr ON true
+            {_weather_lateral_join("zc.recorded_at")}
             WHERE zc.recorded_at >= :start AND zc.recorded_at <= :end {sf}
             GROUP BY wr.weather_type
         """
@@ -659,14 +675,7 @@ async def weather_traffic(
                 COALESCE(SUM(zc.count) FILTER (WHERE zc.direction = 'out'), 0) AS outs,
                 COUNT(DISTINCT date_trunc('hour', zc.recorded_at))              AS active_hours
             FROM zone_counts zc
-            JOIN LATERAL (
-                SELECT wr.weather_type
-                FROM weather_records wr
-                WHERE zc.recorded_at >= wr.start_time
-                  AND (wr.end_time IS NULL OR zc.recorded_at < wr.end_time)
-                ORDER BY (wr.source = 'backfill') DESC, wr.start_time DESC
-                LIMIT 1
-            ) wr ON true
+            {_weather_lateral_join("zc.recorded_at")}
             WHERE zc.recorded_at >= :start AND zc.recorded_at <= :end
             {stream_filter}
             GROUP BY wr.weather_type
@@ -703,8 +712,8 @@ async def reports_summary(
     ``granularity`` is one of day | week | month | year."""
     gran = granularity if granularity in ("day", "week", "month", "year") else "day"
     t_start, t_end = _window(hours, start, end)
-    stream_filter = "AND stream_id = :stream_id" if stream_id else ""
-    weather_filter = _weather_clause(weather, "recorded_at")
+    stream_filter, weather_filter, params = _filters(stream_id, weather, "recorded_at")
+    params.update(gran=gran, start=t_start, end=t_end)
     result = await db.execute(
         text(f"""
             SELECT date_trunc(:gran, recorded_at)                  AS period,
@@ -718,7 +727,7 @@ async def reports_summary(
             GROUP BY period, COALESCE(obj_class, 'person')
             ORDER BY period
         """),
-        {"gran": gran, "start": t_start, "end": t_end, "stream_id": stream_id, "weather": weather},
+        params,
     )
     periods: dict = {}
     for r in result.fetchall():

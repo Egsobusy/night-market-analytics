@@ -7,6 +7,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from analytics import LineCrossingTracker, VirtualLine
+
 
 def _env_int(name: str, default: int) -> int:
     try:
@@ -19,16 +21,6 @@ def _env_float(name: str, default: float) -> float:
     try:
         return float(os.environ.get(name, default))
     except (TypeError, ValueError):
-        return default
-
-
-def _env_optional_float(name: str, default: float | None) -> float | None:
-    raw = os.environ.get(name)
-    if raw is None:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
         return default
 
 
@@ -55,11 +47,9 @@ class AppConfig:
     max_track_state: int = 5000
     sweep_interval: int = 15  # run the eviction sweep every N frames
     crossing_cooldown_s: float = 5.0  # debounce window for repeat crossings, same track/line
-    # Hysteresis band override — see LineCrossingTracker.DEFAULT_BAND. None = default.
-    crossing_band: float | None = None
-    # Endpoint-tolerance overrides — see VirtualLine.ENDPOINT_SLACK(_ABS). None = default.
-    line_endpoint_slack: float | None = None
-    line_endpoint_slack_abs: float | None = None
+    crossing_band: float = LineCrossingTracker.DEFAULT_BAND
+    line_endpoint_slack: float = VirtualLine.ENDPOINT_SLACK
+    line_endpoint_slack_abs: float = VirtualLine.ENDPOINT_SLACK_ABS
 
     # ── Encoder / RTSP egress ──────────────────────────────────────────────
     enc_bitrate: int = 6_000_000
@@ -109,9 +99,9 @@ class AppConfig:
             max_track_state=_env_int("NM_MAX_TRACK_STATE", cls.max_track_state),
             sweep_interval=_env_int("NM_SWEEP_INTERVAL", cls.sweep_interval),
             crossing_cooldown_s=_env_float("NM_CROSSING_COOLDOWN", cls.crossing_cooldown_s),
-            crossing_band=_env_optional_float("NM_CROSSING_BAND", cls.crossing_band),
-            line_endpoint_slack=_env_optional_float("NM_LINE_ENDPOINT_SLACK", cls.line_endpoint_slack),
-            line_endpoint_slack_abs=_env_optional_float("NM_LINE_ENDPOINT_SLACK_ABS", cls.line_endpoint_slack_abs),
+            crossing_band=_env_float("NM_CROSSING_BAND", cls.crossing_band),
+            line_endpoint_slack=_env_float("NM_LINE_ENDPOINT_SLACK", cls.line_endpoint_slack),
+            line_endpoint_slack_abs=_env_float("NM_LINE_ENDPOINT_SLACK_ABS", cls.line_endpoint_slack_abs),
             enc_bitrate=_env_int("NM_ENC_BITRATE", cls.enc_bitrate),
             rtsp_latency_ms=_env_int("NM_RTSP_LATENCY_MS", cls.rtsp_latency_ms),
             rtsp_reconnect_interval_s=_env_int("NM_RTSP_RECONNECT_INTERVAL_S", cls.rtsp_reconnect_interval_s),
